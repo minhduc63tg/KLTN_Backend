@@ -1,0 +1,189 @@
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import type { AuthenticatedUser } from '../../common/types/authenticated-user.type.js';
+import { PrismaService } from '../../database/prisma.service.js';
+import type { UserRole } from '../../generated/prisma/enums.js';
+import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
+import type { UpdateProfileDto } from './dto/update-profile.dto.js';
+import { PaginatedUsersResponseDto, UserResponseDto } from './dto/user-response.dto.js';
+
+const publicUserSelect = {
+  id: true,
+  email: true,
+  phone: true,
+  fullName: true,
+  role: true,
+  createdAt: true,
+  updatedAt: true,
+} as const;
+
+@Injectable()
+export class UsersService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findByEmailForAuthentication(email: string) {
+    return this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        ...publicUserSelect,
+        passwordHash: true,
+      },
+    });
+  }
+
+  async findPasswordById(id: string): Promise<{ passwordHash: string } | null> {
+    return this.prisma.user.findUnique({
+      where: { id },
+      select: { passwordHash: true },
+    });
+  }
+
+  async createAccount(input: {
+    email: string;
+    passwordHash: string;
+    fullName: string;
+    phone?: string;
+  }): Promise<UserResponseDto> {
+    const user = await this.prisma.user.create({
+      data: input,
+      select: publicUserSelect,
+    });
+    return UserResponseDto.fromRecord(user);
+  }
+
+  async findActiveSessionUser(
+    userId: string,
+    sessionId: string,
+  ): Promise<AuthenticatedUser | null> {
+    const session = await this.prisma.userSession.findFirst({
+      where: {
+        id: sessionId,
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      select: {
+        id: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            fullName: true,
+            role: true,
+          },
+        },
+      },
+    });
+
+    if (!session) {
+      return null;
+    }
+
+    return {
+      ...session.user,
+      sessionId: session.id,
+    };
+  }
+
+  async getById(id: string): Promise<UserResponseDto> {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: publicUserSelect,
+    });
+
+    if (!user) {
+      throw new NotFoundException({
+        message: 'User was not found.',
+        code: 'USER_NOT_FOUND',
+      });
+    }
+
+    return UserResponseDto.fromRecord(user);
+  }
+
+  async updateProfile(id: string, dto: UpdateProfileDto): Promise<UserResponseDto> {
+    if (dto.fullName === undefined && dto.phone === undefined) {
+      throw new BadRequestException({
+        message: 'At least one profile field must be provided.',
+        code: 'NO_PROFILE_CHANGES',
+      });
+    }
+
+    const user = await this.prisma.user.update({
+      where: { id },
+      data: {
+        ...(dto.fullName !== undefined ? { fullName: dto.fullName.trim() } : {}),
+        ...(dto.phone !== undefined ? { phone: dto.phone.trim() } : {}),
+      },
+      select: publicUserSelect,
+    });
+
+    return UserResponseDto.fromRecord(user);
+  }
+
+  async list(query: ListUsersQueryDto): Promise<PaginatedUsersResponseDto> {
+    const search = query.search?.trim();
+    const where = search
+      ? {
+          OR: [
+            { email: { contains: search, mode: 'insensitive' as const } },
+            { fullName: { contains: search, mode: 'insensitive' as const } },
+          ],
+        }
+      : {};
+    const skip = (query.page - 1) * query.limit;
+    const [users, total] = await this.prisma.$transaction([
+      this.prisma.user.findMany({
+        where,
+        select: publicUserSelect,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: query.limit,
+      }),
+      this.prisma.user.count({ where }),
+    ]);
+
+    return {
+      data: users.map(UserResponseDto.fromRecord),
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
+    };
+  }
+
+  async updateRole(id: string, role: UserRole, actorId: string): Promise<UserResponseDto> {
+    if (id === actorId) {
+      throw new ForbiddenException({
+        message: 'Administrators cannot change their own role.',
+        code: 'SELF_ROLE_CHANGE_FORBIDDEN',
+      });
+    }
+
+    await this.getById(id);
+    const user = await this.prisma.user.update({
+      where: { id },
+      data: { role },
+      select: publicUserSelect,
+    });
+    return UserResponseDto.fromRecord(user);
+  }
+
+  async updatePasswordAndRevokeSessions(userId: string, passwordHash: string): Promise<void> {
+    const now = new Date();
+    await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash },
+      }),
+      this.prisma.userSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      }),
+    ]);
+  }
+}
