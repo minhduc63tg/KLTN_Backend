@@ -1,0 +1,303 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { PrismaService } from '../../database/prisma.service.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { ContractStatus } from '../../generated/prisma/enums.js';
+import { PartnersService } from '../partners/partners.service.js';
+import type { CreateContractDto } from './dto/create-contract.dto.js';
+import type { CreateContractVersionDto } from './dto/create-contract-version.dto.js';
+import {
+  ContractResponseDto,
+  PaginatedContractsResponseDto,
+  type ContractRecord,
+} from './dto/contract-response.dto.js';
+import { ContractVersionResponseDto } from './dto/contract-version-response.dto.js';
+import type { ListContractsQueryDto } from './dto/list-contracts-query.dto.js';
+import type { UpdateContractDto } from './dto/update-contract.dto.js';
+
+const contractSelect = {
+  id: true,
+  code: true,
+  title: true,
+  status: true,
+  partnerId: true,
+  createdBy: true,
+  effectiveDate: true,
+  expiryDate: true,
+  extractedData: true,
+  createdAt: true,
+  updatedAt: true,
+  partner: { select: { id: true, name: true, email: true } },
+  _count: { select: { versions: true, appendices: true } },
+} as const;
+
+const contractVersionSelect = {
+  id: true,
+  contractId: true,
+  versionNumber: true,
+  fileUrl: true,
+  fileHash: true,
+  changeNote: true,
+  createdBy: true,
+  createdAt: true,
+} as const;
+
+@Injectable()
+export class ContractsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly partnersService: PartnersService,
+  ) {}
+
+  async create(createdBy: string, dto: CreateContractDto): Promise<ContractResponseDto> {
+    if (dto.partnerId) {
+      await this.partnersService.assertOwned(dto.partnerId, createdBy);
+    }
+    const effectiveDate = this.toDate(dto.effectiveDate);
+    const expiryDate = this.toDate(dto.expiryDate);
+    this.assertDateOrder(effectiveDate, expiryDate);
+
+    try {
+      const contract = await this.prisma.contract.create({
+        data: {
+          code: dto.code.trim().toUpperCase(),
+          title: dto.title.trim(),
+          createdBy,
+          ...(dto.partnerId ? { partnerId: dto.partnerId } : {}),
+          ...(effectiveDate ? { effectiveDate } : {}),
+          ...(expiryDate ? { expiryDate } : {}),
+        },
+        select: contractSelect,
+      });
+      return ContractResponseDto.fromRecord(contract as ContractRecord);
+    } catch (error) {
+      this.rethrowContractCodeConflict(error);
+    }
+  }
+
+  async list(
+    createdBy: string,
+    query: ListContractsQueryDto,
+  ): Promise<PaginatedContractsResponseDto> {
+    const search = query.search?.trim();
+    const where = {
+      createdBy,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.partnerId ? { partnerId: query.partnerId } : {}),
+      ...(search
+        ? {
+            OR: [
+              { code: { contains: search, mode: 'insensitive' as const } },
+              { title: { contains: search, mode: 'insensitive' as const } },
+            ],
+          }
+        : {}),
+    };
+    const [contracts, total] = await this.prisma.$transaction([
+      this.prisma.contract.findMany({
+        where,
+        select: contractSelect,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+      }),
+      this.prisma.contract.count({ where }),
+    ]);
+
+    return {
+      data: contracts.map((contract) => ContractResponseDto.fromRecord(contract as ContractRecord)),
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
+    };
+  }
+
+  async getOwned(id: string, createdBy: string): Promise<ContractResponseDto> {
+    const contract = await this.findOwnedRecord(id, createdBy);
+    return ContractResponseDto.fromRecord(contract);
+  }
+
+  async update(
+    id: string,
+    createdBy: string,
+    dto: UpdateContractDto,
+  ): Promise<ContractResponseDto> {
+    if (Object.keys(dto).length === 0) {
+      throw new BadRequestException({
+        message: 'At least one contract field must be provided.',
+        code: 'NO_CONTRACT_CHANGES',
+      });
+    }
+    const existing = await this.findOwnedRecord(id, createdBy);
+    this.assertDraft(existing.status);
+    if (dto.partnerId) {
+      await this.partnersService.assertOwned(dto.partnerId, createdBy);
+    }
+
+    const effectiveDate =
+      dto.effectiveDate !== undefined ? this.toDate(dto.effectiveDate) : existing.effectiveDate;
+    const expiryDate =
+      dto.expiryDate !== undefined ? this.toDate(dto.expiryDate) : existing.expiryDate;
+    this.assertDateOrder(effectiveDate, expiryDate);
+
+    const contract = await this.prisma.contract.update({
+      where: { id },
+      data: {
+        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+        ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
+        ...(dto.effectiveDate !== undefined ? { effectiveDate } : {}),
+        ...(dto.expiryDate !== undefined ? { expiryDate } : {}),
+      },
+      select: contractSelect,
+    });
+    return ContractResponseDto.fromRecord(contract as ContractRecord);
+  }
+
+  async remove(id: string, createdBy: string): Promise<void> {
+    const existing = await this.findOwnedRecord(id, createdBy);
+    this.assertDraft(existing.status);
+    await this.prisma.contract.delete({ where: { id } });
+  }
+
+  async createVersion(
+    contractId: string,
+    createdBy: string,
+    dto: CreateContractVersionDto,
+  ): Promise<ContractVersionResponseDto> {
+    const contract = await this.findOwnedRecord(contractId, createdBy);
+    this.assertDraft(contract.status);
+
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const version = await this.prisma.$transaction(
+          async (transaction) => {
+            const aggregate = await transaction.contractVersion.aggregate({
+              where: { contractId },
+              _max: { versionNumber: true },
+            });
+            return transaction.contractVersion.create({
+              data: {
+                contractId,
+                createdBy,
+                versionNumber: (aggregate._max.versionNumber ?? 0) + 1,
+                fileUrl: dto.fileUrl.trim(),
+                fileHash: dto.fileHash.trim().toLowerCase(),
+                ...(dto.changeNote ? { changeNote: dto.changeNote.trim() } : {}),
+              },
+              select: contractVersionSelect,
+            });
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+        return ContractVersionResponseDto.fromRecord(version);
+      } catch (error) {
+        const retryable =
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          (error.code === 'P2034' || error.code === 'P2002');
+        if (!retryable || attempt === 3) {
+          if (retryable) {
+            throw new ConflictException({
+              message: 'A contract version was created concurrently. Please retry.',
+              code: 'CONTRACT_VERSION_ALREADY_EXISTS',
+            });
+          }
+          throw error;
+        }
+      }
+    }
+
+    throw new ConflictException({
+      message: 'Unable to allocate a contract version number.',
+      code: 'CONTRACT_VERSION_ALREADY_EXISTS',
+    });
+  }
+
+  async listVersions(contractId: string, createdBy: string): Promise<ContractVersionResponseDto[]> {
+    await this.findOwnedRecord(contractId, createdBy);
+    const versions = await this.prisma.contractVersion.findMany({
+      where: { contractId },
+      select: contractVersionSelect,
+      orderBy: { versionNumber: 'desc' },
+    });
+    return versions.map(ContractVersionResponseDto.fromRecord);
+  }
+
+  async getVersion(
+    contractId: string,
+    versionId: string,
+    createdBy: string,
+  ): Promise<ContractVersionResponseDto> {
+    await this.findOwnedRecord(contractId, createdBy);
+    const version = await this.prisma.contractVersion.findFirst({
+      where: { id: versionId, contractId },
+      select: contractVersionSelect,
+    });
+    if (!version) {
+      throw new NotFoundException({
+        message: 'Contract version was not found.',
+        code: 'CONTRACT_VERSION_NOT_FOUND',
+      });
+    }
+    return ContractVersionResponseDto.fromRecord(version);
+  }
+
+  async assertOwned(id: string, createdBy: string): Promise<void> {
+    await this.findOwnedRecord(id, createdBy);
+  }
+
+  async assertOwnedDraft(id: string, createdBy: string): Promise<void> {
+    const contract = await this.findOwnedRecord(id, createdBy);
+    this.assertDraft(contract.status);
+  }
+
+  private async findOwnedRecord(id: string, createdBy: string): Promise<ContractRecord> {
+    const contract = await this.prisma.contract.findFirst({
+      where: { id, createdBy },
+      select: contractSelect,
+    });
+    if (!contract) {
+      throw new NotFoundException({
+        message: 'Contract was not found.',
+        code: 'CONTRACT_NOT_FOUND',
+      });
+    }
+    return contract as ContractRecord;
+  }
+
+  private assertDraft(status: ContractStatus): void {
+    if (status !== ContractStatus.DRAFT) {
+      throw new ConflictException({
+        message: 'Only draft contracts can be changed or deleted.',
+        code: 'CONTRACT_NOT_EDITABLE',
+      });
+    }
+  }
+
+  private toDate(value: string | null | undefined): Date | null {
+    return value ? new Date(`${value}T00:00:00.000Z`) : null;
+  }
+
+  private assertDateOrder(effectiveDate: Date | null, expiryDate: Date | null): void {
+    if (effectiveDate && expiryDate && expiryDate < effectiveDate) {
+      throw new BadRequestException({
+        message: 'expiryDate must be on or after effectiveDate.',
+        code: 'CONTRACT_DATE_RANGE_INVALID',
+      });
+    }
+  }
+
+  private rethrowContractCodeConflict(error: unknown): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+      throw new ConflictException({
+        message: 'A contract with this code already exists.',
+        code: 'CONTRACT_CODE_ALREADY_EXISTS',
+      });
+    }
+    throw error;
+  }
+}

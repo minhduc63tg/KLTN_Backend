@@ -1,0 +1,115 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ContractStatus } from '../../../generated/prisma/enums.js';
+
+interface ContractPartnerRecord {
+  id: string;
+  name: string;
+  email: string | null;
+}
+
+export interface ContractRecord {
+  id: string;
+  code: string;
+  title: string;
+  status: ContractStatus;
+  partnerId: string | null;
+  createdBy: string;
+  effectiveDate: Date | null;
+  expiryDate: Date | null;
+  extractedData: unknown | null;
+  createdAt: Date;
+  updatedAt: Date;
+  partner: ContractPartnerRecord | null;
+  _count: { versions: number; appendices: number };
+}
+
+export class ContractPartnerDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty()
+  name!: string;
+
+  @ApiPropertyOptional({ format: 'email', nullable: true })
+  email!: string | null;
+}
+
+export class ContractResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty()
+  code!: string;
+
+  @ApiProperty()
+  title!: string;
+
+  @ApiProperty({ enum: ContractStatus })
+  status!: ContractStatus;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  partnerId!: string | null;
+
+  @ApiProperty({ format: 'uuid' })
+  createdBy!: string;
+
+  @ApiPropertyOptional({ format: 'date', nullable: true })
+  effectiveDate!: Date | null;
+
+  @ApiPropertyOptional({ format: 'date', nullable: true })
+  expiryDate!: Date | null;
+
+  @ApiPropertyOptional({ type: 'object', nullable: true, additionalProperties: true })
+  extractedData!: unknown | null;
+
+  @ApiPropertyOptional({ type: ContractPartnerDto, nullable: true })
+  partner!: ContractPartnerDto | null;
+
+  @ApiProperty()
+  versionCount!: number;
+
+  @ApiProperty()
+  appendixCount!: number;
+
+  @ApiProperty({ format: 'date-time' })
+  createdAt!: Date;
+
+  @ApiProperty({ format: 'date-time' })
+  updatedAt!: Date;
+
+  static fromRecord(contract: ContractRecord): ContractResponseDto {
+    return Object.assign(new ContractResponseDto(), {
+      id: contract.id,
+      code: contract.code,
+      title: contract.title,
+      status: contract.status,
+      partnerId: contract.partnerId,
+      createdBy: contract.createdBy,
+      effectiveDate: contract.effectiveDate,
+      expiryDate: contract.expiryDate,
+      extractedData: contract.extractedData,
+      partner: contract.partner,
+      versionCount: contract._count.versions,
+      appendixCount: contract._count.appendices,
+      createdAt: contract.createdAt,
+      updatedAt: contract.updatedAt,
+    });
+  }
+}
+
+export class PaginatedContractsResponseDto {
+  @ApiProperty({ type: [ContractResponseDto] })
+  data!: ContractResponseDto[];
+
+  @ApiProperty()
+  page!: number;
+
+  @ApiProperty()
+  limit!: number;
+
+  @ApiProperty()
+  total!: number;
+
+  @ApiProperty()
+  totalPages!: number;
+}

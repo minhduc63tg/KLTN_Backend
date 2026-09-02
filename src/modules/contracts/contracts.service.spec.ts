@@ -1,0 +1,115 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { jest } from '@jest/globals';
+import { PrismaService } from '../../database/prisma.service.js';
+import { ContractStatus } from '../../generated/prisma/enums.js';
+import { PartnersService } from '../partners/partners.service.js';
+import { ContractsService } from './contracts.service.js';
+
+describe('ContractsService', () => {
+  const contractCreate = jest.fn();
+  const contractFindFirst = jest.fn();
+  const versionAggregate = jest.fn();
+  const versionCreate = jest.fn();
+  const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
+    callback({
+      contractVersion: {
+        aggregate: versionAggregate,
+        create: versionCreate,
+      },
+    }),
+  );
+  const prisma = {
+    contract: {
+      create: contractCreate,
+      findFirst: contractFindFirst,
+    },
+    $transaction: transaction,
+  } as unknown as PrismaService;
+  const assertOwned = jest.fn();
+  const partnersService = { assertOwned } as unknown as PartnersService;
+  const service = new ContractsService(prisma, partnersService);
+  const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
+  const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
+  const draftContract = {
+    id: contractId,
+    code: 'CTR-001',
+    title: 'Contract',
+    status: ContractStatus.DRAFT,
+    partnerId: null,
+    createdBy: ownerId,
+    effectiveDate: null,
+    expiryDate: null,
+    extractedData: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    partner: null,
+    _count: { versions: 0, appendices: 0 },
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('rejects an expiry date before the effective date', async () => {
+    await expect(
+      service.create(ownerId, {
+        code: 'CTR-001',
+        title: 'Contract',
+        effectiveDate: '2026-09-10',
+        expiryDate: '2026-09-09',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(contractCreate).not.toHaveBeenCalled();
+  });
+
+  it('validates that a selected partner belongs to the creator', async () => {
+    assertOwned.mockResolvedValue(undefined);
+    contractCreate.mockResolvedValue(draftContract);
+
+    await service.create(ownerId, {
+      code: 'ctr-001',
+      title: ' Contract ',
+      partnerId: '304e89ca-0d25-42fd-b8b0-4ee12c5fd343',
+    });
+
+    expect(assertOwned).toHaveBeenCalledWith('304e89ca-0d25-42fd-b8b0-4ee12c5fd343', ownerId);
+  });
+
+  it('allocates the next version number inside a serializable transaction', async () => {
+    contractFindFirst.mockResolvedValue(draftContract);
+    versionAggregate.mockResolvedValue({ _max: { versionNumber: 2 } });
+    const version = {
+      id: '4ad9ad1f-f663-49a6-b4f8-b3b73cbe3b38',
+      contractId,
+      versionNumber: 3,
+      fileUrl: 'https://files.example.test/contract.pdf',
+      fileHash: `0x${'a'.repeat(64)}`,
+      changeNote: null,
+      createdBy: ownerId,
+      createdAt: new Date(),
+    };
+    versionCreate.mockResolvedValue(version);
+
+    const result = await service.createVersion(contractId, ownerId, {
+      fileUrl: version.fileUrl,
+      fileHash: version.fileHash,
+    });
+
+    expect(result.versionNumber).toBe(3);
+    expect(versionCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ versionNumber: 3 }),
+      }),
+    );
+  });
+
+  it('prevents adding versions to a non-draft contract', async () => {
+    contractFindFirst.mockResolvedValue({ ...draftContract, status: ContractStatus.SIGNED });
+
+    await expect(
+      service.createVersion(contractId, ownerId, {
+        fileUrl: 'https://files.example.test/contract.pdf',
+        fileHash: `0x${'a'.repeat(64)}`,
+      }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(transaction).not.toHaveBeenCalled();
+  });
+});
