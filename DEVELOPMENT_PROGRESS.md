@@ -17,8 +17,8 @@ This file tracks completed work, review checkpoints, and the next implementation
 | Stage | Scope                                                                                        | Status           |
 | ----- | -------------------------------------------------------------------------------------------- | ---------------- |
 | 1     | NestJS foundation, configuration, Prisma schema/migration, global validation/errors, Swagger | Completed        |
-| 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Ready for review |
-| 3     | Partners, contracts, contract versions, appendices                                           | Pending          |
+| 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed        |
+| 3     | Partners, contracts, contract versions, appendices                                           | Ready for review |
 | 4     | Signers, guest OTP, signing authorization, file hashing                                      | Pending          |
 | 5     | Hardhat/Solidity, Merkle service, individual anchoring, verification                         | Pending          |
 | 6     | Fixed/adaptive batching, QR, AI, reminders, notifications, reports, audit/admin              | Pending          |
@@ -94,6 +94,51 @@ This file tracks completed work, review checkpoints, and the next implementation
 - Dependency audit: 0 known vulnerabilities.
 - Security regression tests caught and fixed password-hash response leakage and same-second refresh-token reuse.
 
+## Stage 3 Checklist
+
+- [x] Add owned Partner CRUD with pagination, search, normalized email, and conflict handling.
+- [x] Add owned Contract CRUD with pagination and filters.
+- [x] Validate that selected partners belong to the contract creator.
+- [x] Keep contract code immutable and normalize it to uppercase.
+- [x] Enforce effective/expiry date ordering in both application and PostgreSQL.
+- [x] Limit contract update/delete and version creation to `DRAFT` contracts.
+- [x] Allocate contract version numbers server-side in a serializable transaction with retries.
+- [x] Validate one canonical `0x`-prefixed lowercase SHA-256 representation.
+- [x] Add Appendix CRUD with file metadata directly on `appendices`.
+- [x] Confirm that no appendix version table/model/module was introduced.
+- [x] Add/apply database constraints for normalized identifiers, dates, and hashes.
+- [x] Add unit tests, production build/startup checks, authentication smoke tests, and dependency audit.
+
+## Stage 3 API
+
+- `POST /api/v1/partners`
+- `GET /api/v1/partners`
+- `GET /api/v1/partners/:id`
+- `PATCH /api/v1/partners/:id`
+- `DELETE /api/v1/partners/:id`
+- `POST /api/v1/contracts`
+- `GET /api/v1/contracts`
+- `GET /api/v1/contracts/:id`
+- `PATCH /api/v1/contracts/:id`
+- `DELETE /api/v1/contracts/:id`
+- `POST /api/v1/contracts/:id/versions`
+- `GET /api/v1/contracts/:id/versions`
+- `GET /api/v1/contracts/:id/versions/:versionId`
+- `POST /api/v1/contracts/:contractId/appendices`
+- `GET /api/v1/contracts/:contractId/appendices`
+- `GET /api/v1/appendices/:id`
+- `PATCH /api/v1/appendices/:id`
+- `DELETE /api/v1/appendices/:id`
+
+## Stage 3 Verification
+
+- Contract-domain hardening migration applied successfully to Neon.
+- TypeScript production and seed typechecks: passed.
+- NestJS production build and actual process startup: passed.
+- Unit tests: 9 suites, 24 tests passed.
+- Live smoke tests: health `200`; all new protected domains return `401` without a token.
+- Ownership and draft-state rules have dedicated service tests.
+
 ## Next Review Gate
 
-Review Stage 2 authentication/session behavior and Users APIs before implementing partners and contract management in Stage 3.
+Review Stage 3 ownership, draft-state behavior, version numbering, and Appendix data design before implementing Signers, OTP, signing, and hashing in Stage 4.

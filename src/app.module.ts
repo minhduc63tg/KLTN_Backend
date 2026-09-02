@@ -3,7 +3,10 @@ import { ConfigModule } from '@nestjs/config';
 import { validateEnvironment } from './config/env.validation.js';
 import { PrismaModule } from './database/prisma.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { AppendicesModule } from './modules/appendices/appendices.module.js';
+import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { PartnersModule } from './modules/partners/partners.module.js';
 
 @Module({
   imports: [
@@ -14,6 +17,9 @@ import { HealthModule } from './modules/health/health.module.js';
     }),
     PrismaModule,
     AuthModule,
+    PartnersModule,
+    ContractsModule,
+    AppendicesModule,
     HealthModule,
   ],
 })

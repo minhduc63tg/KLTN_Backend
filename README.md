@@ -36,6 +36,20 @@ npm.cmd run admin:seed
 
 The command never resets the password of an existing account; it only promotes that account to `ADMIN`. Remove the bootstrap password from `.env` after the command succeeds.
 
+## Contract Domain
+
+All Partner, Contract, Contract Version, and Appendix endpoints require `Authorization: Bearer <access-token>`. Business records are scoped to the authenticated owner; an `ADMIN` account does not automatically gain access to another user's contracts.
+
+Contract versions are created with `POST /api/v1/contracts/:id/versions`; the server assigns the next positive version number. Appendices are created with `POST /api/v1/contracts/:contractId/appendices` and keep their file URL/hash directly—there is no appendix version table.
+
+File hashes must use this canonical form:
+
+```text
+0x + 64 lowercase hexadecimal characters
+```
+
+Contract and appendix mutations are currently limited to `DRAFT` records. Later signing modules will own business status transitions.
+
 ## Quality Checks
 
 ```powershell
