@@ -16,6 +16,9 @@ describe('validateEnvironment', () => {
     expect(result.PORT).toBe(3100);
     expect(result.API_PREFIX).toBe('api/v1');
     expect(result.NODE_ENV).toBe('development');
+    expect(result.OTP_TTL_SECONDS).toBe(300);
+    expect(result.OTP_MAX_ATTEMPTS).toBe(5);
+    expect(result.OTP_EXPOSE_IN_RESPONSE).toBe(false);
   });
 
   it('rejects a missing database URL', () => {
@@ -60,5 +63,26 @@ describe('validateEnvironment', () => {
         JWT_REFRESH_SECRET: sharedSecret,
       }),
     ).toThrow('must be different');
+  });
+
+  it('never exposes a development OTP in production', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        NODE_ENV: 'production',
+        OTP_EXPOSE_IN_RESPONSE: 'true',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('OTP_EXPOSE_IN_RESPONSE must be false in production');
+  });
+
+  it('rejects an unsafe OTP attempt limit', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        OTP_MAX_ATTEMPTS: '99',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('Environment variable OTP_MAX_ATTEMPTS must be an integer from 3 to 10');
   });
 });

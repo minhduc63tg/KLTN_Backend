@@ -6,7 +6,9 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { AppendicesModule } from './modules/appendices/appendices.module.js';
 import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { HashingModule } from './modules/hashing/hashing.module.js';
 import { PartnersModule } from './modules/partners/partners.module.js';
+import { SignersModule } from './modules/signers/signers.module.js';
 
 @Module({
   imports: [
@@ -20,6 +22,8 @@ import { PartnersModule } from './modules/partners/partners.module.js';
     PartnersModule,
     ContractsModule,
     AppendicesModule,
+    HashingModule,
+    SignersModule,
     HealthModule,
   ],
 })

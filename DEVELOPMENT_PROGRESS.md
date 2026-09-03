@@ -18,8 +18,8 @@ This file tracks completed work, review checkpoints, and the next implementation
 | ----- | -------------------------------------------------------------------------------------------- | ---------------- |
 | 1     | NestJS foundation, configuration, Prisma schema/migration, global validation/errors, Swagger | Completed        |
 | 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed        |
-| 3     | Partners, contracts, contract versions, appendices                                           | Ready for review |
-| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Pending          |
+| 3     | Partners, contracts, contract versions, appendices                                           | Completed        |
+| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Ready for review |
 | 5     | Hardhat/Solidity, Merkle service, individual anchoring, verification                         | Pending          |
 | 6     | Fixed/adaptive batching, QR, AI, reminders, notifications, reports, audit/admin              | Pending          |
 | 7     | Integration/E2E tests, Docker, CI, deployment hardening                                      | Pending          |
@@ -139,6 +139,58 @@ This file tracks completed work, review checkpoints, and the next implementation
 - Live smoke tests: health `200`; all new protected domains return `401` without a token.
 - Ownership and draft-state rules have dedicated service tests.
 
+## Stage 4 Checklist
+
+- [x] Add contract-level and appendix-level signer management for document owners.
+- [x] Automatically link a signer to an existing account by normalized email; keep guests accountless.
+- [x] Return opaque guest invitations once and persist only SHA-256 invitation hashes.
+- [x] Add invitation expiry/renewal plus per-document case-insensitive signer uniqueness constraints.
+- [x] Add six-digit cryptographically generated OTP challenges with keyed hashes, expiry, resend cooldown, maximum attempts, and single-use invalidation.
+- [x] Prevent plaintext OTP logging/storage and forbid development OTP exposure in production.
+- [x] Issue a short-lived guest JWT with an exact signer/contract/appendix scope instead of a normal user access token.
+- [x] Authorize registered signing through the exact `CONTRACT_SIGNERS.user_id` row, independent of account role.
+- [x] Atomically advance contract status from `PENDING_SIGNATURE` to `PARTIALLY_SIGNED`/`SIGNED` and appendix status to `SIGNED`.
+- [x] Lock documents for signing only after required signer/file preconditions are met.
+- [x] Store only an external signature-image URL and signed timestamp in PostgreSQL.
+- [x] Add authenticated multipart hashing for PDF, PNG, and JPEG files (20 MiB maximum) using canonical `0x`-prefixed lowercase SHA-256.
+- [x] Add/apply signer-security constraints and indexes to Neon PostgreSQL.
+- [x] Run schema validation/generation, strict typecheck, build, unit tests, and a complete live API smoke flow.
+
+## Stage 4 API
+
+- `POST /api/v1/contracts/:contractId/signers`
+- `GET /api/v1/contracts/:contractId/signers`
+- `POST /api/v1/contracts/:contractId/signing/start`
+- `POST /api/v1/appendices/:appendixId/signers`
+- `GET /api/v1/appendices/:appendixId/signers`
+- `POST /api/v1/appendices/:appendixId/signing/start`
+- `GET /api/v1/signers/me`
+- `POST /api/v1/signers/:id/invitation`
+- `POST /api/v1/signers/:id/sign`
+- `DELETE /api/v1/signers/:id`
+- `POST /api/v1/guest-signing/otp/request`
+- `POST /api/v1/guest-signing/otp/verify`
+- `POST /api/v1/guest-signing/signers/:id/sign`
+- `POST /api/v1/hashing/file`
+
+## Stage 4 Security and Runtime Notes
+
+- OTP and guest-JWT keys are independently domain-separated from `JWT_REFRESH_SECRET`; no new hard-coded secret was introduced.
+- `OTP_EXPOSE_IN_RESPONSE=false` is the safe default. Until the notification provider is implemented, set it to `true` only in local development for Postman; environment validation rejects this setting in production.
+- Requesting a new OTP replaces the old challenge. Successful verification invalidates both the OTP and invitation before issuing the short-lived signing token.
+- Signature images and documents remain external file references; the hashing endpoint uses in-memory upload only and does not persist file bytes.
+
+## Stage 4 Verification
+
+- Prisma schema validation and Prisma Client generation: passed (`7.10.0`).
+- Signer-security migration applied successfully to Neon; all 4 migrations are applied.
+- TypeScript production and seed typechecks: passed.
+- NestJS production build and actual startup: passed.
+- Unit tests: 11 suites, 32 tests passed.
+- Live Neon-backed smoke flow passed: file hash → registered signer → `PARTIALLY_SIGNED` → guest OTP/token → guest signature → `SIGNED`.
+- Temporary smoke accounts, sessions, contract, versions, and signers were removed after verification.
+- Dependency audit: 0 known vulnerabilities.
+
 ## Next Review Gate
 
-Review Stage 3 ownership, draft-state behavior, version numbering, and Appendix data design before implementing Signers, OTP, signing, and hashing in Stage 4.
+Review Stage 4 signer ownership, guest OTP/token behavior, signing state transitions, and file hashing before implementing blockchain/Merkle anchoring in Stage 5.
