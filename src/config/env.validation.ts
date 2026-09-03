@@ -38,8 +38,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be different.');
   }
 
-  for (const key of ['JWT_ACCESS_EXPIRES_IN', 'JWT_REFRESH_EXPIRES_IN'] as const) {
-    const duration = String(config[key] ?? (key === 'JWT_ACCESS_EXPIRES_IN' ? '15m' : '30d'));
+  const durationDefaults = {
+    JWT_ACCESS_EXPIRES_IN: '15m',
+    JWT_REFRESH_EXPIRES_IN: '30d',
+    GUEST_SIGNING_TOKEN_EXPIRES_IN: '10m',
+  } as const;
+  for (const key of Object.keys(durationDefaults) as Array<keyof typeof durationDefaults>) {
+    const duration = String(config[key] ?? durationDefaults[key]);
     if (!JWT_DURATION_PATTERN.test(duration)) {
       throw new Error(`Environment variable ${key} must be a duration such as 15m or 30d.`);
     }
@@ -50,6 +55,28 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     throw new Error('Environment variable PORT must be an integer between 1 and 65535.');
   }
 
+  const integerSettings = {
+    OTP_TTL_SECONDS: { defaultValue: 300, min: 60, max: 900 },
+    OTP_RESEND_COOLDOWN_SECONDS: { defaultValue: 60, min: 15, max: 300 },
+    OTP_MAX_ATTEMPTS: { defaultValue: 5, min: 3, max: 10 },
+    SIGNING_INVITATION_TTL_HOURS: { defaultValue: 72, min: 1, max: 720 },
+  } as const;
+  const parsedIntegerSettings: Record<string, number> = {};
+  for (const [key, limits] of Object.entries(integerSettings)) {
+    const value = Number(config[key] ?? limits.defaultValue);
+    if (!Number.isInteger(value) || value < limits.min || value > limits.max) {
+      throw new Error(
+        `Environment variable ${key} must be an integer from ${limits.min} to ${limits.max}.`,
+      );
+    }
+    parsedIntegerSettings[key] = value;
+  }
+
+  const exposeOtp = String(config.OTP_EXPOSE_IN_RESPONSE ?? 'false').toLowerCase() === 'true';
+  if (config.NODE_ENV === 'production' && exposeOtp) {
+    throw new Error('OTP_EXPOSE_IN_RESPONSE must be false in production.');
+  }
+
   return {
     ...config,
     NODE_ENV: config.NODE_ENV ?? 'development',
@@ -58,5 +85,8 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     CORS_ORIGINS: config.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:5173',
     JWT_ACCESS_EXPIRES_IN: config.JWT_ACCESS_EXPIRES_IN ?? '15m',
     JWT_REFRESH_EXPIRES_IN: config.JWT_REFRESH_EXPIRES_IN ?? '30d',
+    GUEST_SIGNING_TOKEN_EXPIRES_IN: config.GUEST_SIGNING_TOKEN_EXPIRES_IN ?? '10m',
+    OTP_EXPOSE_IN_RESPONSE: exposeOtp,
+    ...parsedIntegerSettings,
   };
 }
