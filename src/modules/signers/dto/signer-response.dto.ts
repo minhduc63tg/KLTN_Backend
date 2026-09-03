@@ -1,0 +1,93 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { SignerStatus } from '../../../generated/prisma/enums.js';
+
+export interface SignerRecord {
+  id: string;
+  contractId: string;
+  appendixId: string | null;
+  userId: string | null;
+  fullName: string;
+  email: string;
+  signerRole: string | null;
+  status: SignerStatus;
+  signatureImageUrl: string | null;
+  signedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export class SignerResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  contractId!: string;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  appendixId!: string | null;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  userId!: string | null;
+
+  @ApiProperty()
+  fullName!: string;
+
+  @ApiProperty({ format: 'email' })
+  email!: string;
+
+  @ApiPropertyOptional({ nullable: true })
+  signerRole!: string | null;
+
+  @ApiProperty({ enum: SignerStatus })
+  status!: SignerStatus;
+
+  @ApiPropertyOptional({ format: 'uri', nullable: true })
+  signatureImageUrl!: string | null;
+
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  signedAt!: Date | null;
+
+  @ApiProperty({ format: 'date-time' })
+  createdAt!: Date;
+
+  @ApiProperty({ format: 'date-time' })
+  updatedAt!: Date;
+
+  static fromRecord(signer: SignerRecord): SignerResponseDto {
+    return Object.assign(new SignerResponseDto(), {
+      id: signer.id,
+      contractId: signer.contractId,
+      appendixId: signer.appendixId,
+      userId: signer.userId,
+      fullName: signer.fullName,
+      email: signer.email,
+      signerRole: signer.signerRole,
+      status: signer.status,
+      signatureImageUrl: signer.signatureImageUrl,
+      signedAt: signer.signedAt,
+      createdAt: signer.createdAt,
+      updatedAt: signer.updatedAt,
+    });
+  }
+}
+
+export class CreateSignerResponseDto {
+  @ApiProperty({ type: SignerResponseDto })
+  signer!: SignerResponseDto;
+
+  @ApiPropertyOptional({
+    description: 'One-time guest invitation token; absent for registered accounts',
+  })
+  invitationToken?: string;
+
+  @ApiPropertyOptional({ format: 'date-time' })
+  invitationExpiresAt?: Date;
+}
+
+export class InvitationResponseDto {
+  @ApiProperty()
+  invitationToken!: string;
+
+  @ApiProperty({ format: 'date-time' })
+  invitationExpiresAt!: Date;
+}
