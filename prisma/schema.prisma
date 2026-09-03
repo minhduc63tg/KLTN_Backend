@@ -202,29 +202,34 @@ model Appendix {
 }
 
 model ContractSigner {
-  id                String       @id @default(uuid()) @db.Uuid
-  contractId        String       @map("contract_id") @db.Uuid
-  appendixId        String?      @map("appendix_id") @db.Uuid
-  userId            String?      @map("user_id") @db.Uuid
-  fullName          String       @map("full_name") @db.VarChar(255)
-  email             String       @db.VarChar(320)
-  signerRole        String?      @map("signer_role") @db.VarChar(100)
-  status            SignerStatus @default(PENDING)
-  otpHash           String?      @map("otp_hash") @db.VarChar(255)
-  otpExpiresAt      DateTime?    @map("otp_expires_at") @db.Timestamptz(6)
-  otpVerifiedAt     DateTime?    @map("otp_verified_at") @db.Timestamptz(6)
-  signatureImageUrl String?      @map("signature_image_url") @db.VarChar(2048)
-  signedAt          DateTime?    @map("signed_at") @db.Timestamptz(6)
-  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
-  contract          Contract     @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  appendix          Appendix?    @relation(fields: [appendixId], references: [id], onDelete: Cascade)
-  user              User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  id                  String       @id @default(uuid()) @db.Uuid
+  contractId          String       @map("contract_id") @db.Uuid
+  appendixId          String?      @map("appendix_id") @db.Uuid
+  userId              String?      @map("user_id") @db.Uuid
+  fullName            String       @map("full_name") @db.VarChar(255)
+  email               String       @db.VarChar(320)
+  signerRole          String?      @map("signer_role") @db.VarChar(100)
+  status              SignerStatus @default(PENDING)
+  invitationTokenHash String?      @unique @map("invitation_token_hash") @db.VarChar(64)
+  invitationExpiresAt DateTime?    @map("invitation_expires_at") @db.Timestamptz(6)
+  otpHash             String?      @map("otp_hash") @db.VarChar(255)
+  otpExpiresAt        DateTime?    @map("otp_expires_at") @db.Timestamptz(6)
+  otpVerifiedAt       DateTime?    @map("otp_verified_at") @db.Timestamptz(6)
+  otpAttemptCount     Int          @default(0) @map("otp_attempt_count")
+  otpLastSentAt       DateTime?    @map("otp_last_sent_at") @db.Timestamptz(6)
+  signatureImageUrl   String?      @map("signature_image_url") @db.VarChar(2048)
+  signedAt            DateTime?    @map("signed_at") @db.Timestamptz(6)
+  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contract            Contract     @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix            Appendix?    @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  user                User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([contractId])
   @@index([appendixId])
   @@index([userId])
   @@index([email])
+  @@index([contractId, appendixId, status])
   @@map("contract_signers")
 }
 
