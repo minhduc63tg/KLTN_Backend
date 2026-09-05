@@ -190,6 +190,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 - Live Neon-backed smoke flow passed: file hash → registered signer → `PARTIALLY_SIGNED` → guest OTP/token → guest signature → `SIGNED`.
 - Temporary smoke accounts, sessions, contract, versions, and signers were removed after verification.
 - Dependency audit: 0 known vulnerabilities.
+- Importable Postman collection added for the complete Contract and Appendix Stage 4 signing flows.
 
 ## Next Review Gate
 
