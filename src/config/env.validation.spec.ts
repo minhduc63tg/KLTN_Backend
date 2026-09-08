@@ -65,6 +65,16 @@ describe('validateEnvironment', () => {
     ).toThrow('must be different');
   });
 
+  it('requires both Resend variables when email delivery is enabled', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        RESEND_API_KEY: 're_test_key',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('RESEND_API_KEY and RESEND_DOMAIN must be configured together');
+  });
+
   it('never exposes a development OTP in production', () => {
     expect(() =>
       validateEnvironment({

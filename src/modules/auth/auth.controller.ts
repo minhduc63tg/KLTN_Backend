@@ -16,17 +16,27 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { RegistrationPendingResponseDto } from './dto/registration-pending-response.dto.js';
+import { VerifyRegistrationDto } from './dto/verify-registration.dto.js';
 
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(private readonly authService: AuthService) { }
 
   @Post('register')
-  @ApiOperation({ summary: 'Register a user account and start a session' })
-  @ApiCreatedResponse({ type: AuthResponseDto })
-  register(@Body() dto: RegisterDto): Promise<AuthResponseDto> {
+  @ApiOperation({ summary: 'Register a user account and send an email verification code' })
+  @ApiCreatedResponse({ type: RegistrationPendingResponseDto })
+  register(@Body() dto: RegisterDto): Promise<RegistrationPendingResponseDto> {
     return this.authService.register(dto);
+  }
+
+  @Post('register/verify')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify the registration email and start a session' })
+  @ApiOkResponse({ type: AuthResponseDto })
+  verifyRegistration(@Body() dto: VerifyRegistrationDto): Promise<AuthResponseDto> {
+    return this.authService.verifyRegistration(dto);
   }
 
   @Post('login')

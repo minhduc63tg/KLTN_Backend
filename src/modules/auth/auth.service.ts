@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -11,7 +16,10 @@ import type { ChangePasswordDto } from './dto/change-password.dto.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import type { RegistrationPendingResponseDto } from './dto/registration-pending-response.dto.js';
+import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
+import type { VerifyRegistrationDto } from './dto/verify-registration.dto.js';
 import {
   JWT_ACCESS_AUDIENCE,
   JWT_ISSUER,
@@ -30,10 +38,13 @@ interface IssuedTokenPair {
 
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
   private readonly accessSecret: string;
   private readonly refreshSecret: string;
   private readonly accessExpiresIn: JwtSignOptions['expiresIn'];
   private readonly refreshExpiresIn: JwtSignOptions['expiresIn'];
+  private readonly otpTtlSeconds: number;
+  private readonly otpMaxAttempts: number;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -41,6 +52,7 @@ export class AuthService {
     private readonly passwordService: PasswordService,
     private readonly jwtService: JwtService,
     configService: ConfigService,
+    private readonly otpService: OtpService,
   ) {
     this.accessSecret = configService.getOrThrow<string>('JWT_ACCESS_SECRET');
     this.refreshSecret = configService.getOrThrow<string>('JWT_REFRESH_SECRET');
@@ -50,9 +62,11 @@ export class AuthService {
     this.refreshExpiresIn = configService.getOrThrow<string>(
       'JWT_REFRESH_EXPIRES_IN',
     ) as JwtSignOptions['expiresIn'];
+    this.otpTtlSeconds = configService.get<number>('OTP_TTL_SECONDS', 300);
+    this.otpMaxAttempts = configService.get<number>('OTP_MAX_ATTEMPTS', 5);
   }
 
-  async register(dto: RegisterDto): Promise<AuthResponseDto> {
+  async register(dto: RegisterDto): Promise<RegistrationPendingResponseDto> {
     const passwordHash = await this.passwordService.hash(dto.password);
     let user: UserResponseDto;
 
@@ -73,7 +87,66 @@ export class AuthService {
       throw error;
     }
 
-    return this.createSessionResponse(user);
+    const otp = this.otpService.generateOtp();
+    const expiresAt = new Date(Date.now() + this.otpTtlSeconds * 1000);
+    await this.usersService.saveRegistrationOtp(
+      user.id,
+      this.otpService.hashOtp(user.email, otp),
+      expiresAt,
+    );
+
+    try {
+      await this.otpService.sendRegistrationOtp(user.email, user.fullName, otp);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown email delivery error.';
+      this.logger.error(`Registration OTP could not be sent to ${user.email}: ${message}`);
+      await this.usersService.deleteUnverifiedAccount(user.id);
+      throw error;
+    }
+
+    return {
+      message: 'Verification code sent to your email.',
+      expiresAt,
+    };
+  }
+
+  async verifyRegistration(dto: VerifyRegistrationDto): Promise<AuthResponseDto> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.usersService.findRegistrationByEmail(email);
+    if (!user || user.emailVerifiedAt) {
+      throw this.invalidRegistrationOtpException();
+    }
+
+    const now = new Date();
+    if (!user.registrationOtpHash || !user.registrationOtpExpiresAt || user.registrationOtpExpiresAt <= now) {
+      throw new UnauthorizedException({
+        message: 'The verification code is missing or expired.',
+        code: 'REGISTRATION_OTP_EXPIRED',
+      });
+    }
+    if (user.registrationOtpAttemptCount >= this.otpMaxAttempts) {
+      throw new UnauthorizedException({
+        message: 'The maximum number of verification attempts was reached.',
+        code: 'REGISTRATION_OTP_ATTEMPTS_EXCEEDED',
+      });
+    }
+
+    const candidateHash = this.otpService.hashOtp(email, dto.otp);
+    if (!this.hashesMatch(user.registrationOtpHash, candidateHash)) {
+      await this.usersService.incrementRegistrationOtpAttempt(user.id);
+      throw this.invalidRegistrationOtpException();
+    }
+
+    const verified = await this.usersService.verifyRegistrationEmail(
+      user.id,
+      user.registrationOtpHash,
+      now,
+    );
+    if (!verified) {
+      throw this.invalidRegistrationOtpException();
+    }
+
+    return this.createSessionResponse(UserResponseDto.fromRecord(user));
   }
 
   async login(dto: LoginDto): Promise<AuthResponseDto> {
@@ -87,6 +160,12 @@ export class AuthService {
 
     if (!user || !passwordMatches) {
       throw this.invalidCredentialsException();
+    }
+    if (!user.emailVerifiedAt) {
+      throw new UnauthorizedException({
+        message: 'Email verification is required before login.',
+        code: 'EMAIL_NOT_VERIFIED',
+      });
     }
 
     return this.createSessionResponse(UserResponseDto.fromRecord(user));
@@ -298,6 +377,13 @@ export class AuthService {
     return new UnauthorizedException({
       message: 'The refresh token is invalid, expired, revoked, or already used.',
       code: 'REFRESH_TOKEN_INVALID',
+    });
+  }
+
+  private invalidRegistrationOtpException(): UnauthorizedException {
+    return new UnauthorizedException({
+      message: 'The verification code is invalid.',
+      code: 'REGISTRATION_OTP_INVALID',
     });
   }
 }

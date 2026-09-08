@@ -31,7 +31,71 @@ export class UsersService {
       select: {
         ...publicUserSelect,
         passwordHash: true,
+        emailVerifiedAt: true,
       },
+    });
+  }
+
+  async findRegistrationByEmail(email: string) {
+    return this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        ...publicUserSelect,
+        registrationOtpHash: true,
+        registrationOtpExpiresAt: true,
+        registrationOtpAttemptCount: true,
+        emailVerifiedAt: true,
+      },
+    });
+  }
+
+  async saveRegistrationOtp(
+    userId: string,
+    otpHash: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        registrationOtpHash: otpHash,
+        registrationOtpExpiresAt: expiresAt,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+  }
+
+  async incrementRegistrationOtpAttempt(userId: string): Promise<void> {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { registrationOtpAttemptCount: { increment: 1 } },
+    });
+  }
+
+  async verifyRegistrationEmail(
+    userId: string,
+    otpHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        emailVerifiedAt: null,
+        registrationOtpHash: otpHash,
+        registrationOtpExpiresAt: { gt: now },
+      },
+      data: {
+        emailVerifiedAt: now,
+        registrationOtpHash: null,
+        registrationOtpExpiresAt: null,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+    return result.count === 1;
+  }
+
+  async deleteUnverifiedAccount(userId: string): Promise<void> {
+    await this.prisma.user.deleteMany({
+      where: { id: userId, emailVerifiedAt: null },
     });
   }
 

@@ -42,6 +42,7 @@ async function seedAdmin(): Promise<void> {
           email,
           fullName,
           role: UserRole.ADMIN,
+          emailVerifiedAt: new Date(),
           passwordHash: await hash(password, PASSWORD_HASH_OPTIONS),
         },
       });
