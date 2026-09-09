@@ -46,6 +46,14 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     throw new Error('RESEND_API_KEY and RESEND_DOMAIN must be configured together.');
   }
 
+  const cloudinaryKeys = ['CLOUD_NAME', 'CLOUD_API_KEY', 'CLOUD_API_SECRET'] as const;
+  const cloudinaryConfigured = cloudinaryKeys.map(
+    (key) => typeof config[key] === 'string' && config[key].trim() !== '',
+  );
+  if (cloudinaryConfigured.some(Boolean) && !cloudinaryConfigured.every(Boolean)) {
+    throw new Error('CLOUD_NAME, CLOUD_API_KEY, and CLOUD_API_SECRET must be configured together.');
+  }
+
   const durationDefaults = {
     JWT_ACCESS_EXPIRES_IN: '15m',
     JWT_REFRESH_EXPIRES_IN: '30d',

@@ -75,6 +75,17 @@ describe('validateEnvironment', () => {
     ).toThrow('RESEND_API_KEY and RESEND_DOMAIN must be configured together');
   });
 
+  it('requires all Cloudinary variables when image storage is enabled', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        CLOUD_NAME: 'cloud-name',
+        CLOUD_API_KEY: 'cloud-key',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('CLOUD_NAME, CLOUD_API_KEY, and CLOUD_API_SECRET must be configured together');
+  });
+
   it('never exposes a development OTP in production', () => {
     expect(() =>
       validateEnvironment({

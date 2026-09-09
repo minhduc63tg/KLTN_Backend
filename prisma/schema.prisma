@@ -88,6 +88,8 @@ model User {
   phone        String?           @db.VarChar(30)
   passwordHash String            @map("password_hash") @db.VarChar(255)
   fullName     String            @map("full_name") @db.VarChar(255)
+  avatarUrl    String?           @map("avatar_url") @db.VarChar(2048)
+  avatarPublicId String?         @map("avatar_public_id") @db.VarChar(255)
   role         UserRole          @default(USER)
   emailVerifiedAt DateTime?      @map("email_verified_at") @db.Timestamptz(6)
   registrationOtpHash String?    @map("registration_otp_hash") @db.VarChar(64)

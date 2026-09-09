@@ -186,6 +186,7 @@ export class AuthService {
             id: true,
             email: true,
             phone: true,
+            avatarUrl: true,
             fullName: true,
             role: true,
             createdAt: true,
