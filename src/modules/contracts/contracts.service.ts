@@ -8,6 +8,8 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { ContractStatus } from '../../generated/prisma/enums.js';
 import { PartnersService } from '../partners/partners.service.js';
+import { HashingService } from '../hashing/hashing.service.js';
+import { CloudinaryService } from '../users/cloudinary.service.js';
 import type { CreateContractDto } from './dto/create-contract.dto.js';
 import type { CreateContractVersionDto } from './dto/create-contract-version.dto.js';
 import {
@@ -51,6 +53,8 @@ export class ContractsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly partnersService: PartnersService,
+    private readonly hashingService: HashingService,
+    private readonly cloudinaryService: CloudinaryService,
   ) {}
 
   async create(createdBy: string, dto: CreateContractDto): Promise<ContractResponseDto> {
@@ -167,13 +171,18 @@ export class ContractsService {
   async createVersion(
     contractId: string,
     createdBy: string,
+    file: Express.Multer.File,
     dto: CreateContractVersionDto,
   ): Promise<ContractVersionResponseDto> {
     const contract = await this.findOwnedRecord(contractId, createdBy);
     this.assertDraft(contract.status);
+    this.hashingService.assertSupportedDocument(file.buffer);
+    const fileHash = this.hashingService.hashBuffer(file.buffer);
+    const uploaded = await this.cloudinaryService.uploadContractVersion(file);
 
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
+    try {
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
         const version = await this.prisma.$transaction(
           async (transaction) => {
             const aggregate = await transaction.contractVersion.aggregate({
@@ -185,8 +194,8 @@ export class ContractsService {
                 contractId,
                 createdBy,
                 versionNumber: (aggregate._max.versionNumber ?? 0) + 1,
-                fileUrl: dto.fileUrl.trim(),
-                fileHash: dto.fileHash.trim().toLowerCase(),
+                fileUrl: uploaded.secure_url,
+                fileHash,
                 ...(dto.changeNote ? { changeNote: dto.changeNote.trim() } : {}),
               },
               select: contractVersionSelect,
@@ -194,21 +203,29 @@ export class ContractsService {
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
-        return ContractVersionResponseDto.fromRecord(version);
-      } catch (error) {
-        const retryable =
-          error instanceof Prisma.PrismaClientKnownRequestError &&
-          (error.code === 'P2034' || error.code === 'P2002');
-        if (!retryable || attempt === 3) {
-          if (retryable) {
-            throw new ConflictException({
-              message: 'A contract version was created concurrently. Please retry.',
-              code: 'CONTRACT_VERSION_ALREADY_EXISTS',
-            });
+          return ContractVersionResponseDto.fromRecord(version);
+        } catch (error) {
+          const retryable =
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            (error.code === 'P2034' || error.code === 'P2002');
+          if (!retryable || attempt === 3) {
+            if (retryable) {
+              throw new ConflictException({
+                message: 'A contract version was created concurrently. Please retry.',
+                code: 'CONTRACT_VERSION_ALREADY_EXISTS',
+              });
+            }
+            throw error;
           }
-          throw error;
         }
       }
+    } catch (error) {
+      try {
+        await this.cloudinaryService.deleteImage(uploaded.public_id);
+      } catch {
+        // Keep the database error as the primary failure.
+      }
+      throw error;
     }
 
     throw new ConflictException({

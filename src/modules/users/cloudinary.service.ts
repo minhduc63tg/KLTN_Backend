@@ -7,11 +7,19 @@ export class CloudinaryService {
   constructor(@Optional() private readonly configService?: ConfigService) { }
 
   async uploadProfileImage(file: Express.Multer.File): Promise<UploadApiResponse> {
+    return this.upload(file, 'KLTN');
+  }
+
+  async uploadContractVersion(file: Express.Multer.File): Promise<UploadApiResponse> {
+    return this.upload(file, 'KLTN/contracts');
+  }
+
+  private async upload(file: Express.Multer.File, folder: string): Promise<UploadApiResponse> {
     const client = this.getClient();
     return new Promise((resolve, reject) => {
       const upload = client.uploader.upload_stream(
         {
-          folder: 'KLTN',
+          folder,
           resource_type: 'image',
           transformation: [{ width: 512, height: 512, crop: 'fill', gravity: 'face' }],
         },

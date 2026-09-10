@@ -10,6 +10,6 @@ import { CloudinaryService } from './cloudinary.service.js';
   imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
   controllers: [UsersController],
   providers: [UsersService, CloudinaryService, JwtAuthGuard, RolesGuard],
-  exports: [UsersService],
+  exports: [UsersService, CloudinaryService],
 })
 export class UsersModule {}
