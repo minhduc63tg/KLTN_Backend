@@ -15,13 +15,15 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { AppendixStatus, ContractStatus, SignerStatus } from '../../generated/prisma/enums.js';
 import type { CreateSignerDto } from './dto/create-signer.dto.js';
+import { CloudinaryService } from '../users/cloudinary.service.js';
+import { OtpService } from '../auth/otp.service.js';
 import type {
   GuestSigningTokenResponseDto,
   OtpChallengeResponseDto,
   RequestGuestOtpDto,
   VerifyGuestOtpDto,
 } from './dto/guest-otp.dto.js';
-import type { GuestSignDocumentDto, SignDocumentDto } from './dto/sign-document.dto.js';
+import type { GuestSignDocumentDto } from './dto/sign-document.dto.js';
 import {
   CreateSignerResponseDto,
   type InvitationResponseDto,
@@ -80,6 +82,8 @@ export class SignersService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly jwtService: JwtService,
+    private readonly cloudinaryService: CloudinaryService,
+    private readonly otpService: OtpService,
   ) {
     const masterSecret = this.configService.getOrThrow<string>('JWT_REFRESH_SECRET');
     this.otpHmacKey = createHmac('sha256', masterSecret).update('guest-otp-hmac-v1').digest();
@@ -186,6 +190,12 @@ export class SignersService {
         status: SignerStatus.PENDING,
       },
     });
+    await this.otpService.sendGuestInvitation(
+      signer.email,
+      signer.fullName,
+      invitation.token,
+      invitation.expiresAt,
+    );
     return { invitationToken: invitation.token, invitationExpiresAt: invitation.expiresAt };
   }
 
@@ -267,13 +277,6 @@ export class SignersService {
   }
 
   async requestGuestOtp(dto: RequestGuestOtpDto): Promise<OtpChallengeResponseDto> {
-    if (!this.exposeOtpInResponse) {
-      throw new ServiceUnavailableException({
-        message: 'OTP delivery is not configured. Enable the local Postman mode to test this flow.',
-        code: 'OTP_DELIVERY_NOT_CONFIGURED',
-      });
-    }
-
     const signer = await this.findByInvitation(dto.invitationToken);
     this.assertGuestInvitationUsable(signer);
     const now = new Date();
@@ -301,7 +304,11 @@ export class SignersService {
         otpLastSentAt: now,
       },
     });
-    return { expiresAt, developmentOtp: otp };
+    await this.otpService.sendGuestOtp(signer.email, signer.fullName, otp, expiresAt);
+    return {
+      expiresAt,
+      ...(this.exposeOtpInResponse ? { developmentOtp: otp } : {}),
+    };
   }
 
   async verifyGuestOtp(dto: VerifyGuestOtpDto): Promise<GuestSigningTokenResponseDto> {
@@ -394,7 +401,7 @@ export class SignersService {
   async signAsRegistered(
     signerId: string,
     userId: string,
-    dto: SignDocumentDto,
+    file: Express.Multer.File,
   ): Promise<SignerResponseDto> {
     const signer = await this.prisma.contractSigner.findUnique({
       where: { id: signerId },
@@ -407,10 +414,15 @@ export class SignersService {
         code: 'SIGNER_NOT_AUTHORIZED',
       });
     }
-    return this.sign(signerId, SignerStatus.PENDING, dto.signatureImageUrl);
+    const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
+    return this.sign(signerId, SignerStatus.PENDING, uploaded.secure_url);
   }
 
-  async signAsGuest(signerId: string, dto: GuestSignDocumentDto): Promise<SignerResponseDto> {
+  async signAsGuest(
+    signerId: string,
+    dto: GuestSignDocumentDto,
+    file: Express.Multer.File,
+  ): Promise<SignerResponseDto> {
     const payload = await this.verifyGuestSigningToken(dto.guestSigningToken);
     if (payload.signerId !== signerId || payload.sub !== signerId) {
       throw new UnauthorizedException({
@@ -433,7 +445,8 @@ export class SignersService {
         code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID',
       });
     }
-    return this.sign(signerId, SignerStatus.OTP_VERIFIED, dto.signatureImageUrl);
+    const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
+    return this.sign(signerId, SignerStatus.OTP_VERIFIED, uploaded.secure_url);
   }
 
   private async createSigner(
@@ -455,20 +468,28 @@ export class SignersService {
           ...(dto.signerRole ? { signerRole: dto.signerRole.trim() } : {}),
           ...(invitation
             ? {
-                invitationTokenHash: invitation.hash,
-                invitationExpiresAt: invitation.expiresAt,
-              }
+              invitationTokenHash: invitation.hash,
+              invitationExpiresAt: invitation.expiresAt,
+            }
             : {}),
         },
         select: signerSelect,
       });
+      if (invitation) {
+        await this.otpService.sendGuestInvitation(
+          signer.email,
+          signer.fullName,
+          invitation.token,
+          invitation.expiresAt,
+        );
+      }
       return Object.assign(new CreateSignerResponseDto(), {
         signer: SignerResponseDto.fromRecord(signer),
         ...(invitation
           ? {
-              invitationToken: invitation.token,
-              invitationExpiresAt: invitation.expiresAt,
-            }
+            invitationToken: invitation.token,
+            invitationExpiresAt: invitation.expiresAt,
+          }
           : {}),
       });
     } catch (error) {

@@ -96,7 +96,7 @@ export class AuthService {
     );
 
     try {
-      await this.otpService.sendRegistrationOtp(user.email, user.fullName, otp);
+      await this.otpService.sendRegistrationOtp(user.email, user.fullName, otp, expiresAt);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown email delivery error.';
       this.logger.error(`Registration OTP could not be sent to ${user.email}: ${message}`);

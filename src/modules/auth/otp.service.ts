@@ -26,7 +26,12 @@ export class OtpService {
         return createHmac('sha256', secret).update(`${email}:${otp}`).digest('hex');
     }
 
-    async sendRegistrationOtp(email: string, fullName: string, otp: string): Promise<void> {
+    async sendRegistrationOtp(
+        email: string,
+        fullName: string,
+        otp: string,
+        expiresAt: Date,
+    ): Promise<void> {
         if (!this.resend || !this.fromAddress) {
             throw new ServiceUnavailableException('Resend email delivery is not configured.');
         }
@@ -35,7 +40,7 @@ export class OtpService {
             from: this.fromAddress,
             to: email,
             subject: 'Xác minh việc đăng ký tài khoản của bạn',
-            html: `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Mã xác minh của bạn là:</p><p><strong>${otp}</strong></p><p>Mã này sẽ hết hạn sớm. Không chia sẻ mã này với bất kỳ ai.</p>`,
+            html: `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Mã xác minh của bạn là:</p><p><strong>${otp}</strong></p><p>Mã có hiệu lực đến <strong>${this.formatVietnameseDate(expiresAt)}</strong>.</p><p>Không chia sẻ mã này với bất kỳ ai.</p>`,
         });
 
         if (error) {
@@ -43,6 +48,58 @@ export class OtpService {
         }
 
         this.logger.log(`Registration OTP email sent to ${email}`);
+    }
+
+    async sendGuestInvitation(
+        email: string,
+        fullName: string,
+        invitationToken: string,
+        expiresAt: Date,
+    ): Promise<void> {
+        await this.sendEmail(
+            email,
+            'Lời mời ký hợp đồng điện tử',
+            `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Bạn được mời ký một tài liệu điện tử.</p><p>Mã lời mời của bạn là:</p><p><strong>${this.escapeHtml(invitationToken)}</strong></p><p>Lời mời hết hạn lúc <strong>${this.formatVietnameseDate(expiresAt)}</strong>.</p>`,
+        );
+    }
+
+    async sendGuestOtp(
+        email: string,
+        fullName: string,
+        otp: string,
+        expiresAt: Date,
+    ): Promise<void> {
+        await this.sendEmail(
+            email,
+            'Mã OTP xác thực ký hợp đồng',
+            `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Mã OTP để tiếp tục ký là:</p><p><strong>${otp}</strong></p><p>Mã có hiệu lực đến <strong>${this.formatVietnameseDate(expiresAt)}</strong>.</p><p>Không chia sẻ mã này với bất kỳ ai.</p>`,
+        );
+    }
+
+    private async sendEmail(email: string, subject: string, html: string): Promise<void> {
+        if (!this.resend || !this.fromAddress) {
+            throw new ServiceUnavailableException('Resend email delivery is not configured.');
+        }
+        const { error } = await this.resend.emails.send({
+            from: this.fromAddress,
+            to: email,
+            subject,
+            html,
+        });
+        if (error) throw new Error(error.message);
+        this.logger.log(`Email sent to ${email}`);
+    }
+
+    private formatVietnameseDate(value: Date): string {
+        return new Intl.DateTimeFormat('vi-VN', {
+            timeZone: 'Asia/Ho_Chi_Minh',
+            weekday: 'long',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+        }).format(value);
     }
 
     private escapeHtml(value: string): string {

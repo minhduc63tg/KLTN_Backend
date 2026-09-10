@@ -2,16 +2,24 @@ import {
   Body,
   Controller,
   Delete,
+  FileTypeValidator,
   Get,
   HttpCode,
   HttpStatus,
+  MaxFileSizeValidator,
   Param,
+  ParseFilePipe,
   ParseUUIDPipe,
   Post,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -28,7 +36,7 @@ import {
   RequestGuestOtpDto,
   VerifyGuestOtpDto,
 } from './dto/guest-otp.dto.js';
-import { GuestSignDocumentDto, SignDocumentDto } from './dto/sign-document.dto.js';
+import { GuestSignDocumentDto } from './dto/sign-document.dto.js';
 import {
   CreateSignerResponseDto,
   InvitationResponseDto,
@@ -41,7 +49,7 @@ import { SignersService } from './signers.service.js';
 @UseGuards(JwtAuthGuard)
 @Controller('contracts/:contractId/signers')
 export class ContractSignersController {
-  constructor(private readonly signersService: SignersService) {}
+  constructor(private readonly signersService: SignersService) { }
 
   @Post()
   @ApiOperation({ summary: 'Add a signer to an owned draft contract' })
@@ -70,7 +78,7 @@ export class ContractSignersController {
 @UseGuards(JwtAuthGuard)
 @Controller('appendices/:appendixId/signers')
 export class AppendixSignersController {
-  constructor(private readonly signersService: SignersService) {}
+  constructor(private readonly signersService: SignersService) { }
 
   @Post()
   @ApiOperation({ summary: 'Add a signer to an owned draft appendix' })
@@ -99,7 +107,7 @@ export class AppendixSignersController {
 @UseGuards(JwtAuthGuard)
 @Controller()
 export class SigningManagementController {
-  constructor(private readonly signersService: SignersService) {}
+  constructor(private readonly signersService: SignersService) { }
 
   @Post('contracts/:contractId/signing/start')
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -129,7 +137,7 @@ export class SigningManagementController {
 @UseGuards(JwtAuthGuard)
 @Controller('signers')
 export class SignersController {
-  constructor(private readonly signersService: SignersService) {}
+  constructor(private readonly signersService: SignersService) { }
 
   @Get('me')
   @ApiOperation({ summary: 'List signer rows assigned to the current account' })
@@ -149,14 +157,31 @@ export class SignersController {
   }
 
   @Post(':id/sign')
+  @UseInterceptors(FileInterceptor('signature'))
   @ApiOperation({ summary: 'Sign as the registered account assigned to this signer row' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['signature'],
+      properties: { signature: { type: 'string', format: 'binary' } },
+    },
+  })
   @ApiOkResponse({ type: SignerResponseDto })
   sign(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: SignDocumentDto,
+    @UploadedFile(
+      new ParseFilePipe({
+        validators: [
+          new MaxFileSizeValidator({ maxSize: 5 * 1024 * 1024 }),
+          new FileTypeValidator({ fileType: /^image\/(jpeg|png|webp)$/ }),
+        ],
+      }),
+    )
+    file: Express.Multer.File,
   ): Promise<SignerResponseDto> {
-    return this.signersService.signAsRegistered(id, user.id, dto);
+    return this.signersService.signAsRegistered(id, user.id, file);
   }
 
   @Delete(':id')
@@ -174,7 +199,7 @@ export class SignersController {
 @ApiTags('guest signing')
 @Controller('guest-signing')
 export class GuestSigningController {
-  constructor(private readonly signersService: SignersService) {}
+  constructor(private readonly signersService: SignersService) { }
 
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
@@ -194,12 +219,33 @@ export class GuestSigningController {
 
   @Post('signers/:id/sign')
   @HttpCode(HttpStatus.OK)
+  @UseInterceptors(FileInterceptor('signature'))
   @ApiOperation({ summary: 'Sign with a verified, narrowly scoped guest token' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['signature', 'guestSigningToken'],
+      properties: {
+        signature: { type: 'string', format: 'binary' },
+        guestSigningToken: { type: 'string' },
+      },
+    },
+  })
   @ApiOkResponse({ type: SignerResponseDto })
   sign(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: GuestSignDocumentDto,
+    @UploadedFile(
+      new ParseFilePipe({
+        validators: [
+          new MaxFileSizeValidator({ maxSize: 5 * 1024 * 1024 }),
+          new FileTypeValidator({ fileType: /^image\/(jpeg|png|webp)$/ }),
+        ],
+      }),
+    )
+    file: Express.Multer.File,
   ): Promise<SignerResponseDto> {
-    return this.signersService.signAsGuest(id, dto);
+    return this.signersService.signAsGuest(id, dto, file);
   }
 }

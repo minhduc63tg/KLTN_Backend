@@ -128,6 +128,7 @@ describe('AuthService', () => {
       userRecord.email,
       userRecord.fullName,
       '123456',
+      expect.any(Date),
     );
     expect(sessionCreate).not.toHaveBeenCalled();
   });
