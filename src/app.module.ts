@@ -9,6 +9,7 @@ import { HealthModule } from './modules/health/health.module.js';
 import { HashingModule } from './modules/hashing/hashing.module.js';
 import { PartnersModule } from './modules/partners/partners.module.js';
 import { SignersModule } from './modules/signers/signers.module.js';
+import { BlockchainModule } from './blockchain/blockchain.module.js';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { SignersModule } from './modules/signers/signers.module.js';
     HashingModule,
     SignersModule,
     HealthModule,
+    BlockchainModule,
   ],
 })
-export class AppModule {}
+export class AppModule { }
