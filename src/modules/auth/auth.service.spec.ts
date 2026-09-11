@@ -6,6 +6,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { UserRole } from '../../generated/prisma/enums.js';
 import { UsersService } from '../users/users.service.js';
 import { AuthService } from './auth.service.js';
+import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
 
 describe('AuthService', () => {
@@ -16,6 +17,7 @@ describe('AuthService', () => {
     phone: null,
     fullName: 'Test User',
     role: UserRole.USER,
+    emailVerifiedAt: now,
     createdAt: now,
     updatedAt: now,
   };
@@ -30,9 +32,26 @@ describe('AuthService', () => {
     },
   } as unknown as PrismaService;
   const findByEmailForAuthentication = jest.fn();
+  const createAccount = jest.fn();
+  const saveRegistrationOtp = jest.fn();
+  const findRegistrationByEmail = jest.fn();
+  const incrementRegistrationOtpAttempt = jest.fn();
+  const verifyRegistrationEmail = jest.fn();
+  const deleteUnverifiedAccount = jest.fn();
   const usersService = {
     findByEmailForAuthentication,
+    createAccount,
+    saveRegistrationOtp,
+    findRegistrationByEmail,
+    incrementRegistrationOtpAttempt,
+    verifyRegistrationEmail,
+    deleteUnverifiedAccount,
   } as unknown as UsersService;
+  const otpService = {
+    generateOtp: jest.fn(),
+    hashOtp: jest.fn(),
+    sendRegistrationOtp: jest.fn(),
+  } as unknown as OtpService;
   const passwordService = new PasswordService();
   const jwtService = new JwtService();
   const configService = new ConfigService({
@@ -40,8 +59,17 @@ describe('AuthService', () => {
     JWT_REFRESH_SECRET: 'refresh-secret-with-at-least-32-characters',
     JWT_ACCESS_EXPIRES_IN: '15m',
     JWT_REFRESH_EXPIRES_IN: '30d',
+    OTP_TTL_SECONDS: 300,
+    OTP_MAX_ATTEMPTS: 5,
   });
-  const service = new AuthService(prisma, usersService, passwordService, jwtService, configService);
+  const service = new AuthService(
+    prisma,
+    usersService,
+    passwordService,
+    jwtService,
+    configService,
+    otpService,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -58,7 +86,12 @@ describe('AuthService', () => {
     });
 
     expect(response.tokenType).toBe('Bearer');
-    expect(response.user).toEqual(userRecord);
+    expect(response.user).toMatchObject({
+      id: userRecord.id,
+      email: userRecord.email,
+      fullName: userRecord.fullName,
+      role: userRecord.role,
+    });
     expect(sessionCreate).toHaveBeenCalledTimes(1);
     const sessionData = sessionCreate.mock.calls[0][0].data as {
       refreshTokenHash: string;
@@ -75,6 +108,61 @@ describe('AuthService', () => {
     ).rejects.toMatchObject<UnauthorizedException>({
       response: expect.objectContaining({ code: 'INVALID_CREDENTIALS' }),
     });
+  });
+
+  it('sends a registration OTP and does not create a session before verification', async () => {
+    createAccount.mockResolvedValue(userRecord);
+    otpService.generateOtp.mockReturnValue('123456');
+    otpService.hashOtp.mockReturnValue('otp-hash');
+    saveRegistrationOtp.mockResolvedValue(undefined);
+    otpService.sendRegistrationOtp.mockResolvedValue(undefined);
+
+    const response = await service.register({
+      email: 'USER@example.com',
+      password: 'correct-password-123',
+      fullName: 'Test User',
+    });
+
+    expect(response.message).toBe('Verification code sent to your email.');
+    expect(otpService.sendRegistrationOtp).toHaveBeenCalledWith(
+      userRecord.email,
+      userRecord.fullName,
+      '123456',
+      expect.any(Date),
+    );
+    expect(sessionCreate).not.toHaveBeenCalled();
+  });
+
+  it('verifies the registration OTP and creates a session', async () => {
+    const unverifiedUser = {
+      ...userRecord,
+      emailVerifiedAt: null,
+      registrationOtpHash: 'otp-hash',
+      registrationOtpExpiresAt: new Date(Date.now() + 60_000),
+      registrationOtpAttemptCount: 0,
+    };
+    findRegistrationByEmail.mockResolvedValue(unverifiedUser);
+    otpService.hashOtp.mockReturnValue('otp-hash');
+    verifyRegistrationEmail.mockResolvedValue(true);
+    sessionCreate.mockResolvedValue({});
+
+    const response = await service.verifyRegistration({
+      email: userRecord.email,
+      otp: '123456',
+    });
+
+    expect(verifyRegistrationEmail).toHaveBeenCalledWith(
+      userRecord.id,
+      'otp-hash',
+      expect.any(Date),
+    );
+    expect(response.user).toMatchObject({
+      id: userRecord.id,
+      email: userRecord.email,
+      fullName: userRecord.fullName,
+      role: userRecord.role,
+    });
+    expect(sessionCreate).toHaveBeenCalledTimes(1);
   });
 
   it('rotates a refresh token atomically and rejects reuse of the old token', async () => {

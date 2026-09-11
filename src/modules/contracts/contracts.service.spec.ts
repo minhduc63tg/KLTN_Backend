@@ -3,6 +3,8 @@ import { jest } from '@jest/globals';
 import { PrismaService } from '../../database/prisma.service.js';
 import { ContractStatus } from '../../generated/prisma/enums.js';
 import { PartnersService } from '../partners/partners.service.js';
+import { HashingService } from '../hashing/hashing.service.js';
+import { CloudinaryService } from '../users/cloudinary.service.js';
 import { ContractsService } from './contracts.service.js';
 
 describe('ContractsService', () => {
@@ -27,7 +29,19 @@ describe('ContractsService', () => {
   } as unknown as PrismaService;
   const assertOwned = jest.fn();
   const partnersService = { assertOwned } as unknown as PartnersService;
-  const service = new ContractsService(prisma, partnersService);
+  const hashingService = new HashingService();
+  const uploadContractVersion = jest.fn();
+  const deleteImage = jest.fn();
+  const cloudinaryService = {
+    uploadContractVersion,
+    deleteImage,
+  } as unknown as CloudinaryService;
+  const service = new ContractsService(
+    prisma,
+    partnersService,
+    hashingService,
+    cloudinaryService,
+  );
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
   const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
   const draftContract = {
@@ -87,11 +101,15 @@ describe('ContractsService', () => {
       createdAt: new Date(),
     };
     versionCreate.mockResolvedValue(version);
-
-    const result = await service.createVersion(contractId, ownerId, {
-      fileUrl: version.fileUrl,
-      fileHash: version.fileHash,
+    const file = {
+      buffer: Buffer.from('%PDF-1.7 contract document'),
+    } as Express.Multer.File;
+    uploadContractVersion.mockResolvedValue({
+      secure_url: version.fileUrl,
+      public_id: 'KLTN/contracts/version-3',
     });
+
+    const result = await service.createVersion(contractId, ownerId, file, {});
 
     expect(result.versionNumber).toBe(3);
     expect(versionCreate).toHaveBeenCalledWith(
@@ -99,16 +117,21 @@ describe('ContractsService', () => {
         data: expect.objectContaining({ versionNumber: 3 }),
       }),
     );
+    expect(versionCreate.mock.calls[0][0].data.fileHash).toBe(
+      hashingService.hashBuffer(file.buffer),
+    );
   });
 
   it('prevents adding versions to a non-draft contract', async () => {
     contractFindFirst.mockResolvedValue({ ...draftContract, status: ContractStatus.SIGNED });
 
     await expect(
-      service.createVersion(contractId, ownerId, {
-        fileUrl: 'https://files.example.test/contract.pdf',
-        fileHash: `0x${'a'.repeat(64)}`,
-      }),
+      service.createVersion(
+        contractId,
+        ownerId,
+        { buffer: Buffer.from('%PDF-1.7 contract document') } as Express.Multer.File,
+        {},
+      ),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction).not.toHaveBeenCalled();
   });

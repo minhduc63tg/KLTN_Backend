@@ -10,9 +10,16 @@ import {
   SigningManagementController,
 } from './signers.controller.js';
 import { SignersService } from './signers.service.js';
+import { UsersModule } from '../users/users.module.js';
+import { AuthModule } from '../auth/auth.module.js';
 
 @Module({
-  imports: [PassportModule.register({ defaultStrategy: 'jwt' }), JwtModule.register({})],
+  imports: [
+    PassportModule.register({ defaultStrategy: 'jwt' }),
+    JwtModule.register({}),
+    UsersModule,
+    AuthModule,
+  ],
   controllers: [
     ContractSignersController,
     AppendixSignersController,

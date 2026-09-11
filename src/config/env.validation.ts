@@ -38,6 +38,22 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be different.');
   }
 
+  const resendApiKey = config.RESEND_API_KEY;
+  const resendDomain = config.RESEND_DOMAIN;
+  const hasResendApiKey = typeof resendApiKey === 'string' && resendApiKey.trim() !== '';
+  const hasResendDomain = typeof resendDomain === 'string' && resendDomain.trim() !== '';
+  if (hasResendApiKey !== hasResendDomain) {
+    throw new Error('RESEND_API_KEY and RESEND_DOMAIN must be configured together.');
+  }
+
+  const cloudinaryKeys = ['CLOUD_NAME', 'CLOUD_API_KEY', 'CLOUD_API_SECRET'] as const;
+  const cloudinaryConfigured = cloudinaryKeys.map(
+    (key) => typeof config[key] === 'string' && config[key].trim() !== '',
+  );
+  if (cloudinaryConfigured.some(Boolean) && !cloudinaryConfigured.every(Boolean)) {
+    throw new Error('CLOUD_NAME, CLOUD_API_KEY, and CLOUD_API_SECRET must be configured together.');
+  }
+
   const durationDefaults = {
     JWT_ACCESS_EXPIRES_IN: '15m',
     JWT_REFRESH_EXPIRES_IN: '30d',
@@ -86,6 +102,8 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     JWT_ACCESS_EXPIRES_IN: config.JWT_ACCESS_EXPIRES_IN ?? '15m',
     JWT_REFRESH_EXPIRES_IN: config.JWT_REFRESH_EXPIRES_IN ?? '30d',
     GUEST_SIGNING_TOKEN_EXPIRES_IN: config.GUEST_SIGNING_TOKEN_EXPIRES_IN ?? '10m',
+    ...(hasResendApiKey ? { RESEND_API_KEY: String(resendApiKey).trim() } : {}),
+    ...(hasResendDomain ? { RESEND_DOMAIN: String(resendDomain).trim() } : {}),
     OTP_EXPOSE_IN_RESPONSE: exposeOtp,
     ...parsedIntegerSettings,
   };

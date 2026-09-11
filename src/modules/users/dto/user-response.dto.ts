@@ -5,6 +5,7 @@ export interface PublicUserRecord {
   id: string;
   email: string;
   phone: string | null;
+  avatarUrl: string | null;
   fullName: string;
   role: UserRole;
   createdAt: Date;
@@ -20,6 +21,9 @@ export class UserResponseDto {
 
   @ApiPropertyOptional({ nullable: true })
   phone!: string | null;
+
+  @ApiPropertyOptional({ nullable: true, format: 'uri' })
+  avatarUrl!: string | null;
 
   @ApiProperty()
   fullName!: string;
@@ -38,6 +42,7 @@ export class UserResponseDto {
       id: user.id,
       email: user.email,
       phone: user.phone,
+      avatarUrl: user.avatarUrl,
       fullName: user.fullName,
       role: user.role,
       createdAt: user.createdAt,

@@ -6,6 +6,7 @@ import { UsersModule } from '../users/users.module.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { JwtStrategy } from './jwt.strategy.js';
+import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
 
 @Module({
@@ -15,7 +16,7 @@ import { PasswordService } from './password.service.js';
     UsersModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, PasswordService, JwtStrategy, JwtAuthGuard],
-  exports: [JwtAuthGuard],
+  providers: [AuthService, PasswordService, JwtStrategy, JwtAuthGuard, OtpService],
+  exports: [JwtAuthGuard, OtpService],
 })
 export class AuthModule {}

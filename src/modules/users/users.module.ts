@@ -4,11 +4,12 @@ import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../../common/guards/roles.guard.js';
 import { UsersController } from './users.controller.js';
 import { UsersService } from './users.service.js';
+import { CloudinaryService } from './cloudinary.service.js';
 
 @Module({
   imports: [PassportModule.register({ defaultStrategy: 'jwt' })],
   controllers: [UsersController],
-  providers: [UsersService, JwtAuthGuard, RolesGuard],
-  exports: [UsersService],
+  providers: [UsersService, CloudinaryService, JwtAuthGuard, RolesGuard],
+  exports: [UsersService, CloudinaryService],
 })
 export class UsersModule {}

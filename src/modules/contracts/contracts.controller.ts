@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ParseFilePipeBuilder,
   Get,
   HttpCode,
   HttpStatus,
@@ -11,9 +12,14 @@ import {
   Post,
   Query,
   UseGuards,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiBody,
+  ApiConsumes,
   ApiCreatedResponse,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -91,14 +97,32 @@ export class ContractsController {
   }
 
   @Post(':id/versions')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 20 * 1024 * 1024, files: 1 } }))
   @ApiOperation({ summary: 'Create the next version of an owned draft contract' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: {
+        file: { type: 'string', format: 'binary' },
+        changeNote: { type: 'string', maxLength: 1000 },
+      },
+    },
+  })
   @ApiCreatedResponse({ type: ContractVersionResponseDto })
   createVersion(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile(
+      new ParseFilePipeBuilder()
+        .addMaxSizeValidator({ maxSize: 20 * 1024 * 1024 })
+        .build({ fileIsRequired: true }),
+    )
+    file: Express.Multer.File,
     @Body() dto: CreateContractVersionDto,
   ): Promise<ContractVersionResponseDto> {
-    return this.contractsService.createVersion(id, user.id, dto);
+    return this.contractsService.createVersion(id, user.id, file, dto);
   }
 
   @Get(':id/versions')

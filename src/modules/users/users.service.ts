@@ -10,11 +10,13 @@ import type { UserRole } from '../../generated/prisma/enums.js';
 import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { PaginatedUsersResponseDto, UserResponseDto } from './dto/user-response.dto.js';
+import { CloudinaryService } from './cloudinary.service.js';
 
 const publicUserSelect = {
   id: true,
   email: true,
   phone: true,
+  avatarUrl: true,
   fullName: true,
   role: true,
   createdAt: true,
@@ -23,7 +25,10 @@ const publicUserSelect = {
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly cloudinaryService: CloudinaryService,
+  ) { }
 
   async findByEmailForAuthentication(email: string) {
     return this.prisma.user.findUnique({
@@ -31,7 +36,71 @@ export class UsersService {
       select: {
         ...publicUserSelect,
         passwordHash: true,
+        emailVerifiedAt: true,
       },
+    });
+  }
+
+  async findRegistrationByEmail(email: string) {
+    return this.prisma.user.findUnique({
+      where: { email },
+      select: {
+        ...publicUserSelect,
+        registrationOtpHash: true,
+        registrationOtpExpiresAt: true,
+        registrationOtpAttemptCount: true,
+        emailVerifiedAt: true,
+      },
+    });
+  }
+
+  async saveRegistrationOtp(
+    userId: string,
+    otpHash: string,
+    expiresAt: Date,
+  ): Promise<void> {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        registrationOtpHash: otpHash,
+        registrationOtpExpiresAt: expiresAt,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+  }
+
+  async incrementRegistrationOtpAttempt(userId: string): Promise<void> {
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { registrationOtpAttemptCount: { increment: 1 } },
+    });
+  }
+
+  async verifyRegistrationEmail(
+    userId: string,
+    otpHash: string,
+    now: Date,
+  ): Promise<boolean> {
+    const result = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        emailVerifiedAt: null,
+        registrationOtpHash: otpHash,
+        registrationOtpExpiresAt: { gt: now },
+      },
+      data: {
+        emailVerifiedAt: now,
+        registrationOtpHash: null,
+        registrationOtpExpiresAt: null,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+    return result.count === 1;
+  }
+
+  async deleteUnverifiedAccount(userId: string): Promise<void> {
+    await this.prisma.user.deleteMany({
+      where: { id: userId, emailVerifiedAt: null },
     });
   }
 
@@ -105,6 +174,34 @@ export class UsersService {
     return UserResponseDto.fromRecord(user);
   }
 
+  async uploadAvatar(userId: string, file: Express.Multer.File): Promise<UserResponseDto> {
+    const currentUser = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { avatarPublicId: true },
+    });
+    if (!currentUser) {
+      throw new NotFoundException({ message: 'User was not found.', code: 'USER_NOT_FOUND' });
+    }
+
+    const uploaded = await this.cloudinaryService.uploadProfileImage(file);
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl: uploaded.secure_url, avatarPublicId: uploaded.public_id },
+      select: publicUserSelect,
+    });
+
+    if (currentUser.avatarPublicId && currentUser.avatarPublicId !== uploaded.public_id) {
+      try {
+        await this.cloudinaryService.deleteImage(currentUser.avatarPublicId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown Cloudinary error.';
+        console.warn(`Previous avatar cleanup failed for user ${userId}: ${message}`);
+      }
+    }
+
+    return UserResponseDto.fromRecord(user);
+  }
+
   async updateProfile(id: string, dto: UpdateProfileDto): Promise<UserResponseDto> {
     if (dto.fullName === undefined && dto.phone === undefined) {
       throw new BadRequestException({
@@ -129,11 +226,11 @@ export class UsersService {
     const search = query.search?.trim();
     const where = search
       ? {
-          OR: [
-            { email: { contains: search, mode: 'insensitive' as const } },
-            { fullName: { contains: search, mode: 'insensitive' as const } },
-          ],
-        }
+        OR: [
+          { email: { contains: search, mode: 'insensitive' as const } },
+          { fullName: { contains: search, mode: 'insensitive' as const } },
+        ],
+      }
       : {};
     const skip = (query.page - 1) * query.limit;
     const [users, total] = await this.prisma.$transaction([

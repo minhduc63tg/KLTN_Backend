@@ -4,6 +4,8 @@ import { JwtService } from '@nestjs/jwt';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../../database/prisma.service.js';
 import { ContractStatus, SignerStatus } from '../../generated/prisma/enums.js';
+import { CloudinaryService } from '../users/cloudinary.service.js';
+import { OtpService } from '../auth/otp.service.js';
 import { SignersService } from './signers.service.js';
 
 describe('SignersService', () => {
@@ -40,7 +42,18 @@ describe('SignersService', () => {
     signAsync: jest.fn(async () => 'scoped-guest-token'),
     decode: jest.fn(() => ({ exp: Math.floor(Date.now() / 1000) + 600 })),
   } as unknown as JwtService;
-  const service = new SignersService(prisma, configService, jwtService);
+  const sendGuestInvitation = jest.fn();
+  const sendGuestOtp = jest.fn();
+  const otpService = { sendGuestInvitation, sendGuestOtp } as unknown as OtpService;
+  const uploadSignatureImage = jest.fn();
+  const cloudinaryService = { uploadSignatureImage } as unknown as CloudinaryService;
+  const service = new SignersService(
+    prisma,
+    configService,
+    jwtService,
+    cloudinaryService,
+    otpService,
+  );
 
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
   const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
@@ -81,6 +94,12 @@ describe('SignersService', () => {
       }),
     );
     expect(JSON.stringify(signerCreate.mock.calls[0])).not.toContain(result.invitationToken);
+    expect(sendGuestInvitation).toHaveBeenCalledWith(
+      baseSigner.email,
+      baseSigner.fullName,
+      result.invitationToken,
+      expect.any(Date),
+    );
   });
 
   it('links a registered signer by normalized email without creating an invitation', async () => {
@@ -128,9 +147,11 @@ describe('SignersService', () => {
     signerFindUnique.mockResolvedValue({ userId: 'cf28233a-2243-44fb-a099-f765e4c99a15' });
 
     await expect(
-      service.signAsRegistered(signerId, ownerId, {
-        signatureImageUrl: 'https://files.example.test/signature.png',
-      }),
+      service.signAsRegistered(
+        signerId,
+        ownerId,
+        { buffer: Buffer.from('signature') } as Express.Multer.File,
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
