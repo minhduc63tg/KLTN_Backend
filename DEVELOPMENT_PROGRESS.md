@@ -194,7 +194,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## Next Review Gate
 
-Review the frozen signing-version invariant before correcting Merkle proofs and implementing blockchain verification.
+Review uploaded-file verification and appendix anchoring before adding public QR verification.
 
 ## Stage 5 Foundation: Frozen Signing Version
 
@@ -239,3 +239,52 @@ Review the frozen signing-version invariant before correcting Merkle proofs and 
 - Confirmed legacy anchor items verified after migration: 2/2.
 - TypeScript typecheck and NestJS build: passed.
 - Unit tests: 12 suites, 45 tests passed.
+
+## Stage 5 Foundation: Frozen-Version Individual Anchoring
+
+- [x] Protect the blockchain anchor endpoint with JWT authentication.
+- [x] Accept only an owned `contractId`; never accept a client-provided version ID or leaf hash.
+- [x] Require the contract to be fully signed or in a later finalized lifecycle state.
+- [x] Resolve the exact `contracts.signing_version_id` relation and use its persisted `file_hash`.
+- [x] Atomically reserve one `INDIVIDUAL` batch and its anchor item in a serializable transaction.
+- [x] Prevent duplicate pending, submitted, or confirmed anchors for the frozen version.
+- [x] Persist `PENDING` → `SUBMITTED` → `CONFIRMED`/`FAILED` transitions.
+- [x] Keep a successfully broadcast batch as `SUBMITTED` when confirmation persistence fails so it can be reconciled without resubmission.
+- [x] Serialize blockchain `bigint` fields as strings in the API response.
+
+## Stage 5 Anchor API
+
+- `POST /api/v1/blockchain/anchor`
+- Bearer token: required.
+- Body: `{ "contractId": "<owned-contract-uuid>" }`.
+
+### Frozen-Version Anchor Verification
+
+- Owned frozen signing-version hash selection: passed.
+- Non-owner, incomplete signing, missing frozen version, and duplicate anchor rejection: passed.
+- Blockchain failure status handling: passed.
+- On-chain success/database confirmation failure remains reconcilable: passed.
+- TypeScript typecheck and NestJS build: passed.
+- Unit tests: 13 suites, 52 tests passed.
+
+## Stage 5 Foundation: Blockchain Contract-Version Verification
+
+- [x] Add authenticated `GET /api/v1/blockchain/verify/contract-version/:id`.
+- [x] Restrict verification to a version that is both owned by the caller and frozen by `contracts.signing_version_id`.
+- [x] Load only a confirmed AnchorItem and its persisted directional Merkle proof.
+- [x] Compare the frozen version file hash with the anchored leaf and verify Merkle inclusion locally.
+- [x] Resolve the on-chain batch ID from the stored transaction receipt and `BatchAnchored` event.
+- [x] Read `ContractRegistry.getBatch(batchId)` and cross-check its root, timestamp, and executor with the event.
+- [x] Return an explicit verification result with independent database, proof, transaction, and on-chain root checks.
+- [x] Return `verified: false` for integrity mismatches while reporting RPC failures separately as service-unavailable errors.
+
+### Contract-Version Verification Checks
+
+- Valid frozen version, local proof, transaction event, and contract root: passed.
+- Non-owner/non-frozen version and missing confirmed anchor rejection: passed.
+- Malformed proof, missing event, and mismatched on-chain root detection: passed.
+- Blockchain RPC failure separation: passed.
+- Receipt event parsing and `getBatch` event/storage cross-check: passed.
+- TypeScript typecheck and NestJS build: passed.
+- Unit tests: 15 suites, 63 tests passed.
+- No database migration was required because the on-chain batch ID is recovered from the existing `tx_hash` receipt.

@@ -1,110 +1,240 @@
-import { Injectable } from '@nestjs/common';
-
-import { PrismaService } from '../database/prisma.service.js'
-import { MerkleService } from './merkle.service.js';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import { PrismaService } from '../database/prisma.service.js';
+import { Prisma } from '../generated/prisma/client.js';
+import { AnchorStatus, AnchoringStrategy, ContractStatus } from '../generated/prisma/enums.js';
+import { AnchorBatchResponseDto } from './dto/anchor-batch-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
+import { MerkleService } from './merkle.service.js';
+
+const ACTIVE_ANCHOR_STATUSES: AnchorStatus[] = [
+  AnchorStatus.PENDING,
+  AnchorStatus.SUBMITTED,
+  AnchorStatus.CONFIRMED,
+];
+
+const ANCHORABLE_CONTRACT_STATUSES = new Set<ContractStatus>([
+  ContractStatus.SIGNED,
+  ContractStatus.ACTIVE,
+  ContractStatus.EXPIRED,
+  ContractStatus.ARCHIVED,
+]);
+
+const anchorBatchSelect = {
+  id: true,
+  merkleRoot: true,
+  txHash: true,
+  strategy: true,
+  status: true,
+  itemCount: true,
+  gasUsed: true,
+  blockNumber: true,
+  createdAt: true,
+  submittedAt: true,
+  confirmedAt: true,
+} as const;
+
+interface AnchorReservation {
+  batch: Prisma.AnchorBatchGetPayload<{ select: typeof anchorBatchSelect }>;
+  contractVersionId: string;
+}
 
 @Injectable()
 export class AnchoringService {
-    constructor(
-        private readonly prisma: PrismaService,
-        private readonly merkleService: MerkleService,
-        private readonly blockchainService: BlockchainService,
-    ) { }
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly merkleService: MerkleService,
+    private readonly blockchainService: BlockchainService,
+  ) {}
 
-    async createBatch(
-        items: {
-            leafHash: string;
-            contractVersionId: string;
-            appendixId?: string;
-        }[],
-    ) {
-        if (items.length === 0) {
-            throw new Error('Anchor batch cannot be empty');
-        }
+  async anchorContract(contractId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
+    const reservation = await this.reserveFrozenSigningVersion(contractId, ownerId);
+    const submittedAt = new Date();
 
-        // 1. Lấy các hash của tài liệu
-        const leafHashes = items.map(
-            (item) => item.leafHash,
-        );
+    try {
+      await this.prisma.anchorBatch.update({
+        where: { id: reservation.batch.id },
+        data: { status: AnchorStatus.SUBMITTED, submittedAt },
+        select: anchorBatchSelect,
+      });
+    } catch (error) {
+      await this.markBatchFailed(reservation.batch.id, error);
+      throw new ServiceUnavailableException({
+        message: 'The anchor batch could not be prepared for blockchain submission.',
+        code: 'ANCHOR_SUBMISSION_PREPARATION_FAILED',
+      });
+    }
 
-        // 2. Tạo Merkle Root và Merkle Proof
-        const merkleResult = this.merkleService.buildMerkleRoot(leafHashes);
+    let blockchainResult: Awaited<ReturnType<BlockchainService['anchorBatch']>>;
+    try {
+      blockchainResult = await this.blockchainService.anchorBatch(reservation.batch.merkleRoot!);
+    } catch (error) {
+      await this.markBatchFailed(reservation.batch.id, error);
+      throw new ServiceUnavailableException({
+        message: 'The contract version could not be anchored to the blockchain.',
+        code: 'BLOCKCHAIN_ANCHOR_FAILED',
+      });
+    }
 
-        // 3. Tạo AnchorBatch trong Database
-        const batch = await this.prisma.anchorBatch.create({
-            data: {
-                strategy: 'FIXED_BATCH',
-                status: 'PENDING',
-                itemCount: items.length,
+    try {
+      const confirmedBatch = await this.prisma.anchorBatch.update({
+        where: { id: reservation.batch.id },
+        data: {
+          status: AnchorStatus.CONFIRMED,
+          txHash: blockchainResult.txHash,
+          blockNumber: BigInt(blockchainResult.blockNumber),
+          gasUsed: BigInt(blockchainResult.gasUsed),
+          confirmedAt: new Date(),
+          errorMessage: null,
+        },
+        select: anchorBatchSelect,
+      });
+
+      return AnchorBatchResponseDto.fromRecord(confirmedBatch, reservation.contractVersionId);
+    } catch {
+      // The transaction may already be final on-chain. Keep the database batch
+      // SUBMITTED so a later reconciliation step cannot accidentally resubmit it.
+      throw new ServiceUnavailableException({
+        message: 'The blockchain anchor succeeded but its confirmation could not be persisted.',
+        code: 'ANCHOR_CONFIRMATION_PERSIST_FAILED',
+      });
+    }
+  }
+
+  private async reserveFrozenSigningVersion(
+    contractId: string,
+    ownerId: string,
+  ): Promise<AnchorReservation> {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (transaction) => {
+            const contract = await transaction.contract.findFirst({
+              where: { id: contractId, createdBy: ownerId },
+              select: {
+                id: true,
+                status: true,
+                signingVersionId: true,
+                signingVersion: {
+                  select: { id: true, contractId: true, fileHash: true },
+                },
+              },
+            });
+            if (!contract) {
+              throw new NotFoundException({
+                message: 'Contract was not found.',
+                code: 'CONTRACT_NOT_FOUND',
+              });
+            }
+            if (!ANCHORABLE_CONTRACT_STATUSES.has(contract.status)) {
+              throw new ConflictException({
+                message: 'The contract must be fully signed before it can be anchored.',
+                code: 'CONTRACT_NOT_READY_FOR_ANCHOR',
+              });
+            }
+            if (!contract.signingVersionId || !contract.signingVersion) {
+              throw new ConflictException({
+                message: 'The contract has no frozen signing version.',
+                code: 'CONTRACT_SIGNING_VERSION_NOT_FROZEN',
+              });
+            }
+            if (
+              contract.signingVersion.id !== contract.signingVersionId ||
+              contract.signingVersion.contractId !== contract.id
+            ) {
+              throw new ConflictException({
+                message: 'The frozen signing version does not belong to this contract.',
+                code: 'CONTRACT_SIGNING_VERSION_INVALID',
+              });
+            }
+
+            const existingAnchor = await transaction.anchorItem.findFirst({
+              where: {
+                contractVersionId: contract.signingVersionId,
+                batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
+              },
+              select: { batch: { select: { status: true } } },
+            });
+            if (existingAnchor) {
+              const confirmed = existingAnchor.batch.status === AnchorStatus.CONFIRMED;
+              throw new ConflictException({
+                message: confirmed
+                  ? 'The frozen contract version has already been anchored.'
+                  : 'The frozen contract version is already being anchored.',
+                code: confirmed
+                  ? 'CONTRACT_VERSION_ALREADY_ANCHORED'
+                  : 'CONTRACT_VERSION_ANCHOR_IN_PROGRESS',
+              });
+            }
+
+            const merkleResult = this.merkleService.buildMerkleRoot([
+              contract.signingVersion.fileHash,
+            ]);
+            const item = merkleResult.items[0];
+            const batch = await transaction.anchorBatch.create({
+              data: {
+                strategy: AnchoringStrategy.INDIVIDUAL,
+                status: AnchorStatus.PENDING,
+                itemCount: 1,
                 merkleRoot: merkleResult.merkleRoot,
-            },
-        });
-
-        // 4. Lưu các item thuộc batch
-        await this.prisma.anchorItem.createMany({
-            data: merkleResult.items.map((item) => {
-                const original = items[item.position];
-
-                return {
-                    batchId: batch.id,
-                    contractVersionId: original.contractVersionId,
-                    appendixId: original.appendixId,
+                items: {
+                  create: {
+                    contractVersionId: contract.signingVersionId,
                     leafHash: item.leafHash,
                     merkleProof: item.merkleProof,
                     position: item.position,
-                };
-            }),
-        });
-
-        // 5. Đánh dấu batch đang gửi lên Blockchain
-        await this.prisma.anchorBatch.update({
-            where: { id: batch.id },
-            data: {
-                status: 'SUBMITTED',
-                submittedAt: new Date(),
-            },
-        });
-
-        // 6. Gửi Merkle Root lên Blockchain
-        try {
-            const blockchainResult = await this.blockchainService.anchorBatch(merkleResult.merkleRoot);
-
-            // 7. Blockchain xác nhận thành công
-            const confirmedBatch = await this.prisma.anchorBatch.update({
-                where: {
-                    id: batch.id,
+                  },
                 },
-                data: {
-                    status: 'CONFIRMED',
-                    txHash: blockchainResult.txHash,
-                    blockNumber: blockchainResult.blockNumber,
-                    gasUsed: blockchainResult.gasUsed,
-                    confirmedAt: new Date(),
-                },
+              },
+              select: anchorBatchSelect,
             });
 
-            return {
-                ...confirmedBatch,
-                gasUsed: confirmedBatch.gasUsed?.toString(),
-                blockNumber: confirmedBatch.blockNumber?.toString(),
-            };
-        } catch (error) {
-            // 8. Blockchain transaction thất bại
-            await this.prisma.anchorBatch.update({
-                where: {
-                    id: batch.id,
-                },
-                data: {
-                    status: 'FAILED',
-                    errorMessage:
-                        error instanceof Error
-                            ? error.message
-                            : 'Blockchain transaction failed',
-                },
+            return { batch, contractVersionId: contract.signingVersionId };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+      } catch (error) {
+        const retryable =
+          error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+        if (!retryable || attempt === 3) {
+          if (retryable) {
+            throw new ConflictException({
+              message: 'Another anchor request changed this contract. Please retry.',
+              code: 'CONTRACT_ANCHOR_STATE_CHANGED',
             });
-
-            throw error;
+          }
+          throw error;
         }
+      }
     }
+
+    throw new ConflictException({
+      message: 'Unable to reserve the frozen contract version for anchoring.',
+      code: 'CONTRACT_ANCHOR_STATE_CHANGED',
+    });
+  }
+
+  private getErrorMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : 'Blockchain transaction failed';
+    return message.slice(0, 2_000);
+  }
+
+  private async markBatchFailed(batchId: string, error: unknown): Promise<void> {
+    try {
+      await this.prisma.anchorBatch.update({
+        where: { id: batchId },
+        data: {
+          status: AnchorStatus.FAILED,
+          errorMessage: this.getErrorMessage(error),
+        },
+        select: anchorBatchSelect,
+      });
+    } catch {
+      // Preserve the submission failure as the primary error.
+    }
+  }
 }

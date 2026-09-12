@@ -1,24 +1,47 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { CurrentUser } from '../common/decorators/current-user.decorator.js';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
+import type { AuthenticatedUser } from '../common/types/authenticated-user.type.js';
+import { AnchorBatchResponseDto } from './dto/anchor-batch-response.dto.js';
+import { AnchorContractDto } from './dto/anchor-contract.dto.js';
+import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
 import { AnchoringService } from './anchoring.service.js';
+import { VerificationService } from './verification.service.js';
 
-
+@ApiTags('blockchain')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
 @Controller('blockchain')
 export class BlockchainController {
-    constructor(
-        private readonly anchoringService: AnchoringService,
-    ) { }
+  constructor(
+    private readonly anchoringService: AnchoringService,
+    private readonly verificationService: VerificationService,
+  ) {}
 
-    @Post('anchor')
-    async anchor(
-        @Body()
-        body: {
-            items: {
-                leafHash: string;
-                contractVersionId: string;
-                appendixId?: string;
-            }[];
-        },
-    ) {
-        return this.anchoringService.createBatch(body.items);
-    }
+  @Post('anchor')
+  @ApiOperation({ summary: 'Anchor the current account contract frozen signing version' })
+  @ApiCreatedResponse({ type: AnchorBatchResponseDto })
+  anchor(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AnchorContractDto,
+  ): Promise<AnchorBatchResponseDto> {
+    return this.anchoringService.anchorContract(dto.contractId, user.id);
+  }
+
+  @Get('verify/contract-version/:id')
+  @ApiOperation({ summary: 'Verify an owned frozen contract version against the blockchain' })
+  @ApiOkResponse({ type: ContractVersionVerificationResponseDto })
+  verifyContractVersion(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<ContractVersionVerificationResponseDto> {
+    return this.verificationService.verifyContractVersion(id, user.id);
+  }
 }
