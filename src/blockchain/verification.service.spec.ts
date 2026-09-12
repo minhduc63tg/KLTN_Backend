@@ -11,16 +11,19 @@ describe('VerificationService', () => {
   const ownerId = '99531505-b049-4b54-b4b8-92e51f8d19a3';
   const contractId = 'a5e53598-ce1c-47b4-9f28-19c7d14d2a55';
   const contractVersionId = '723c9c97-c97d-4b8f-8a38-9d9365b21bc7';
+  const appendixId = '9d759a6e-2f79-4a92-a4cf-98471f222609';
   const anchorBatchId = 'e701114f-efde-4834-8981-0a638d7fe2fb';
   const fileHash = `0x${'a'.repeat(64)}`;
   const txHash = `0x${'b'.repeat(64)}`;
   const executor = '0x0000000000000000000000000000000000000001';
 
   const contractVersionFindFirst = jest.fn();
+  const appendixFindFirst = jest.fn();
   const anchorItemFindFirst = jest.fn();
   const getAnchoredBatch = jest.fn();
   const prisma = {
     contractVersion: { findFirst: contractVersionFindFirst },
+    appendix: { findFirst: appendixFindFirst },
     anchorItem: { findFirst: anchorItemFindFirst },
   } as unknown as PrismaService;
   const blockchainService = { getAnchoredBatch } as unknown as BlockchainService;
@@ -39,6 +42,7 @@ describe('VerificationService', () => {
       contractId,
       fileHash,
     });
+    appendixFindFirst.mockResolvedValue({ id: appendixId, contractId, fileHash });
     anchorItemFindFirst.mockResolvedValue({
       leafHash: fileHash,
       merkleProof: [],
@@ -130,6 +134,97 @@ describe('VerificationService', () => {
     expect(result.uploadedFileHash).toBe(hashingService.hashBuffer(fileBuffer));
     expect(result.checks.uploadedFileMatchesVersion).toBe(false);
     expect(result.checks.merkleProofValid).toBe(false);
+  });
+
+  it('verifies an owned appendix across the database, Merkle proof, and blockchain', async () => {
+    const result = await service.verifyAppendix(appendixId, ownerId);
+
+    expect(appendixFindFirst).toHaveBeenCalledWith({
+      where: { id: appendixId, contract: { createdBy: ownerId } },
+      select: { id: true, contractId: true, fileHash: true },
+    });
+    expect(anchorItemFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          appendixId,
+          batch: { status: AnchorStatus.CONFIRMED },
+        },
+      }),
+    );
+    expect(result).toEqual({
+      verified: true,
+      contractId,
+      appendixId,
+      anchorBatchId,
+      fileHash,
+      uploadedFileHash: null,
+      merkleRoot: fileHash,
+      txHash,
+      chainBatchId: '7',
+      chainTimestamp: '1789142400',
+      executor,
+      checks: {
+        uploadedFileMatchesAppendix: null,
+        fileHashMatchesAnchor: true,
+        merkleProofValid: true,
+        transactionConfirmed: true,
+        onChainRootMatches: true,
+      },
+    });
+  });
+
+  it('hashes uploaded appendix bytes and verifies them against the anchor', async () => {
+    const fileBuffer = Buffer.from('%PDF-1.7 signed appendix');
+    const uploadedFileHash = hashingService.hashBuffer(fileBuffer);
+    appendixFindFirst.mockResolvedValue({ id: appendixId, contractId, fileHash: uploadedFileHash });
+    anchorItemFindFirst.mockResolvedValue({
+      leafHash: uploadedFileHash,
+      merkleProof: [],
+      batch: { id: anchorBatchId, merkleRoot: uploadedFileHash, txHash },
+    });
+    getAnchoredBatch.mockResolvedValue({
+      batchId: 7n,
+      merkleRoot: uploadedFileHash,
+      timestamp: 1_789_142_400n,
+      executor,
+    });
+
+    const result = await service.verifyAppendixFile(appendixId, ownerId, fileBuffer);
+
+    expect(result.verified).toBe(true);
+    expect(result.uploadedFileHash).toBe(uploadedFileHash);
+    expect(result.checks.uploadedFileMatchesAppendix).toBe(true);
+    expect(result.checks.merkleProofValid).toBe(true);
+  });
+
+  it('returns an invalid result when uploaded appendix bytes have been modified', async () => {
+    const fileBuffer = Buffer.from('%PDF-1.7 modified appendix');
+
+    const result = await service.verifyAppendixFile(appendixId, ownerId, fileBuffer);
+
+    expect(result.verified).toBe(false);
+    expect(result.uploadedFileHash).toBe(hashingService.hashBuffer(fileBuffer));
+    expect(result.checks.uploadedFileMatchesAppendix).toBe(false);
+    expect(result.checks.merkleProofValid).toBe(false);
+  });
+
+  it('does not expose appendices outside the owner contract relation', async () => {
+    appendixFindFirst.mockResolvedValue(null);
+
+    await expect(service.verifyAppendix(appendixId, ownerId)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(anchorItemFindFirst).not.toHaveBeenCalled();
+    expect(getAnchoredBatch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an appendix without a confirmed anchor', async () => {
+    anchorItemFindFirst.mockResolvedValue(null);
+
+    await expect(service.verifyAppendix(appendixId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'APPENDIX_ANCHOR_NOT_FOUND' }),
+    });
+    expect(getAnchoredBatch).not.toHaveBeenCalled();
   });
 
   it('rejects unsupported uploaded file contents before querying the database', async () => {

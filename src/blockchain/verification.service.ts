@@ -7,10 +7,36 @@ import {
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
 import { HashingService } from '../modules/hashing/hashing.service.js';
+import { AppendixVerificationResponseDto } from './dto/appendix-verification-response.dto.js';
 import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 import type { MerkleProofStep } from './types/merkle-proof.type.js';
+
+type AnchorTargetWhere =
+  | { contractVersionId: string; appendixId?: never }
+  | { appendixId: string; contractVersionId?: never };
+
+interface StoredVerificationChecks {
+  uploadedFileMatchesStoredHash: boolean | null;
+  fileHashMatchesAnchor: boolean;
+  merkleProofValid: boolean;
+  transactionConfirmed: boolean;
+  onChainRootMatches: boolean;
+}
+
+interface StoredVerificationResult {
+  verified: boolean;
+  anchorBatchId: string;
+  fileHash: string;
+  uploadedFileHash: string | null;
+  merkleRoot: string;
+  txHash: string;
+  chainBatchId: string | null;
+  chainTimestamp: string | null;
+  executor: string | null;
+  checks: StoredVerificationChecks;
+}
 
 @Injectable()
 export class VerificationService {
@@ -33,9 +59,24 @@ export class VerificationService {
     ownerId: string,
     fileBuffer: Buffer,
   ): Promise<ContractVersionVerificationResponseDto> {
-    this.hashingService.assertSupportedDocument(fileBuffer);
-    const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
+    const uploadedFileHash = this.hashDocument(fileBuffer);
     return this.verifyContractVersionHash(contractVersionId, ownerId, uploadedFileHash);
+  }
+
+  async verifyAppendix(
+    appendixId: string,
+    ownerId: string,
+  ): Promise<AppendixVerificationResponseDto> {
+    return this.verifyAppendixHash(appendixId, ownerId, null);
+  }
+
+  async verifyAppendixFile(
+    appendixId: string,
+    ownerId: string,
+    fileBuffer: Buffer,
+  ): Promise<AppendixVerificationResponseDto> {
+    const uploadedFileHash = this.hashDocument(fileBuffer);
+    return this.verifyAppendixHash(appendixId, ownerId, uploadedFileHash);
   }
 
   private async verifyContractVersionHash(
@@ -57,9 +98,92 @@ export class VerificationService {
       });
     }
 
+    const result = await this.verifyStoredAnchor(
+      { contractVersionId: version.id },
+      version.fileHash,
+      uploadedFileHash,
+      'No confirmed anchor exists for this frozen contract version.',
+      'CONTRACT_VERSION_ANCHOR_NOT_FOUND',
+    );
+
+    return {
+      verified: result.verified,
+      contractId: version.contractId,
+      contractVersionId: version.id,
+      anchorBatchId: result.anchorBatchId,
+      fileHash: result.fileHash,
+      uploadedFileHash: result.uploadedFileHash,
+      merkleRoot: result.merkleRoot,
+      txHash: result.txHash,
+      chainBatchId: result.chainBatchId,
+      chainTimestamp: result.chainTimestamp,
+      executor: result.executor,
+      checks: {
+        uploadedFileMatchesVersion: result.checks.uploadedFileMatchesStoredHash,
+        fileHashMatchesAnchor: result.checks.fileHashMatchesAnchor,
+        merkleProofValid: result.checks.merkleProofValid,
+        transactionConfirmed: result.checks.transactionConfirmed,
+        onChainRootMatches: result.checks.onChainRootMatches,
+      },
+    };
+  }
+
+  private async verifyAppendixHash(
+    appendixId: string,
+    ownerId: string,
+    uploadedFileHash: string | null,
+  ): Promise<AppendixVerificationResponseDto> {
+    const appendix = await this.prisma.appendix.findFirst({
+      where: { id: appendixId, contract: { createdBy: ownerId } },
+      select: { id: true, contractId: true, fileHash: true },
+    });
+    if (!appendix) {
+      throw new NotFoundException({
+        message: 'Appendix was not found.',
+        code: 'APPENDIX_NOT_FOUND',
+      });
+    }
+
+    const result = await this.verifyStoredAnchor(
+      { appendixId: appendix.id },
+      appendix.fileHash,
+      uploadedFileHash,
+      'No confirmed anchor exists for this appendix.',
+      'APPENDIX_ANCHOR_NOT_FOUND',
+    );
+
+    return {
+      verified: result.verified,
+      contractId: appendix.contractId,
+      appendixId: appendix.id,
+      anchorBatchId: result.anchorBatchId,
+      fileHash: result.fileHash,
+      uploadedFileHash: result.uploadedFileHash,
+      merkleRoot: result.merkleRoot,
+      txHash: result.txHash,
+      chainBatchId: result.chainBatchId,
+      chainTimestamp: result.chainTimestamp,
+      executor: result.executor,
+      checks: {
+        uploadedFileMatchesAppendix: result.checks.uploadedFileMatchesStoredHash,
+        fileHashMatchesAnchor: result.checks.fileHashMatchesAnchor,
+        merkleProofValid: result.checks.merkleProofValid,
+        transactionConfirmed: result.checks.transactionConfirmed,
+        onChainRootMatches: result.checks.onChainRootMatches,
+      },
+    };
+  }
+
+  private async verifyStoredAnchor(
+    targetWhere: AnchorTargetWhere,
+    storedFileHash: string,
+    uploadedFileHash: string | null,
+    missingAnchorMessage: string,
+    missingAnchorCode: string,
+  ): Promise<StoredVerificationResult> {
     const anchorItem = await this.prisma.anchorItem.findFirst({
       where: {
-        contractVersionId: version.id,
+        ...targetWhere,
         batch: { status: AnchorStatus.CONFIRMED },
       },
       select: {
@@ -73,8 +197,8 @@ export class VerificationService {
     });
     if (!anchorItem) {
       throw new NotFoundException({
-        message: 'No confirmed anchor exists for this frozen contract version.',
-        code: 'CONTRACT_VERSION_ANCHOR_NOT_FOUND',
+        message: missingAnchorMessage,
+        code: missingAnchorCode,
       });
     }
     if (!anchorItem.batch.merkleRoot || !anchorItem.batch.txHash) {
@@ -85,11 +209,11 @@ export class VerificationService {
     }
 
     const proof = this.parseProof(anchorItem.merkleProof);
-    const hashToVerify = uploadedFileHash ?? version.fileHash;
-    const uploadedFileMatchesVersion = uploadedFileHash
-      ? this.hashesEqual(uploadedFileHash, version.fileHash)
+    const hashToVerify = uploadedFileHash ?? storedFileHash;
+    const uploadedFileMatchesStoredHash = uploadedFileHash
+      ? this.hashesEqual(uploadedFileHash, storedFileHash)
       : null;
-    const fileHashMatchesAnchor = this.hashesEqual(version.fileHash, anchorItem.leafHash);
+    const fileHashMatchesAnchor = this.hashesEqual(storedFileHash, anchorItem.leafHash);
     const merkleProofValid =
       proof !== null &&
       this.merkleService.verifyProof(hashToVerify, proof, anchorItem.batch.merkleRoot);
@@ -109,7 +233,7 @@ export class VerificationService {
       onChainBatch !== null &&
       this.hashesEqual(onChainBatch.merkleRoot, anchorItem.batch.merkleRoot);
     const checks = {
-      uploadedFileMatchesVersion,
+      uploadedFileMatchesStoredHash,
       fileHashMatchesAnchor,
       merkleProofValid,
       transactionConfirmed,
@@ -118,10 +242,8 @@ export class VerificationService {
 
     return {
       verified: Object.values(checks).every((check) => check === null || check === true),
-      contractId: version.contractId,
-      contractVersionId: version.id,
       anchorBatchId: anchorItem.batch.id,
-      fileHash: version.fileHash,
+      fileHash: storedFileHash,
       uploadedFileHash,
       merkleRoot: anchorItem.batch.merkleRoot,
       txHash: anchorItem.batch.txHash,
@@ -130,6 +252,11 @@ export class VerificationService {
       executor: onChainBatch?.executor ?? null,
       checks,
     };
+  }
+
+  private hashDocument(fileBuffer: Buffer): string {
+    this.hashingService.assertSupportedDocument(fileBuffer);
+    return this.hashingService.hashBuffer(fileBuffer);
   }
 
   private parseProof(value: unknown): MerkleProofStep[] | null {

@@ -11,3 +11,4 @@ src/generated/prisma/
 .idea/
 .vscode/
 
+DEVELOPMENT_PROGRESS.md

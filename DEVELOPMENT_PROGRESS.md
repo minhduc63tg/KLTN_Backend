@@ -194,7 +194,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## Next Review Gate
 
-Review Appendix verification before adding public QR verification.
+Review the authenticated verification surface before designing public verification codes and QR access.
 
 ## Stage 5 Foundation: Frozen Signing Version
 
@@ -320,4 +320,34 @@ Review Appendix verification before adding public QR verification.
 - Non-owner, unsigned, and duplicate Appendix anchor rejection: passed.
 - TypeScript typecheck and NestJS build: passed.
 - Unit tests: 15 suites, 70 tests passed.
+- No database migration was required.
+
+## Stage 5 Foundation: Appendix Verification
+
+- [x] Add authenticated stored-hash verification for an owned Appendix.
+- [x] Add authenticated multipart verification for uploaded Appendix bytes.
+- [x] Restrict Appendix lookup through the caller-owned contract relation.
+- [x] Load only a confirmed Appendix AnchorItem and its directional Merkle proof.
+- [x] Compare the persisted Appendix hash with the anchored leaf and verify Merkle inclusion locally.
+- [x] Cross-check the transaction receipt, `BatchAnchored` event, and `ContractRegistry.getBatch()` root.
+- [x] Share the anchor-integrity verification core with frozen contract versions while keeping target-specific response fields.
+- [x] Return `verified: false` for modified files and integrity mismatches, while preserving service-unavailable errors for RPC failures.
+
+## Stage 5 Appendix Verification APIs
+
+- `GET /api/v1/blockchain/verify/appendix/:id`
+  - Bearer token required.
+  - Verifies the stored Appendix hash against its confirmed anchor.
+- `POST /api/v1/blockchain/verify/appendix/:id/file`
+  - Bearer token and `multipart/form-data` required.
+  - File field: `file`; PDF/PNG/JPEG up to 20 MiB.
+
+### Appendix Verification Checks
+
+- Valid owned Appendix, local proof, transaction event, and contract root: passed.
+- Matching uploaded bytes produce a fully verified result: passed.
+- Modified uploaded bytes produce `verified: false`: passed.
+- Non-owner Appendix and missing confirmed anchor rejection: passed.
+- TypeScript typecheck and NestJS build: passed.
+- Unit tests: 15 suites, 75 tests passed, including 15 verification-service tests.
 - No database migration was required.
