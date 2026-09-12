@@ -28,6 +28,7 @@ const contractSelect = {
   status: true,
   partnerId: true,
   createdBy: true,
+  signingVersionId: true,
   effectiveDate: true,
   expiryDate: true,
   extractedData: true,
@@ -183,26 +184,26 @@ export class ContractsService {
     try {
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         try {
-        const version = await this.prisma.$transaction(
-          async (transaction) => {
-            const aggregate = await transaction.contractVersion.aggregate({
-              where: { contractId },
-              _max: { versionNumber: true },
-            });
-            return transaction.contractVersion.create({
-              data: {
-                contractId,
-                createdBy,
-                versionNumber: (aggregate._max.versionNumber ?? 0) + 1,
-                fileUrl: uploaded.secure_url,
-                fileHash,
-                ...(dto.changeNote ? { changeNote: dto.changeNote.trim() } : {}),
-              },
-              select: contractVersionSelect,
-            });
-          },
-          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-        );
+          const version = await this.prisma.$transaction(
+            async (transaction) => {
+              const aggregate = await transaction.contractVersion.aggregate({
+                where: { contractId },
+                _max: { versionNumber: true },
+              });
+              return transaction.contractVersion.create({
+                data: {
+                  contractId,
+                  createdBy,
+                  versionNumber: (aggregate._max.versionNumber ?? 0) + 1,
+                  fileUrl: uploaded.secure_url,
+                  fileHash,
+                  ...(dto.changeNote ? { changeNote: dto.changeNote.trim() } : {}),
+                },
+                select: contractVersionSelect,
+              });
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+          );
           return ContractVersionResponseDto.fromRecord(version);
         } catch (error) {
           const retryable =

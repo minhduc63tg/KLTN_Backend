@@ -14,6 +14,7 @@ export interface ContractRecord {
   status: ContractStatus;
   partnerId: string | null;
   createdBy: string;
+  signingVersionId: string | null;
   effectiveDate: Date | null;
   expiryDate: Date | null;
   extractedData: unknown | null;
@@ -53,6 +54,9 @@ export class ContractResponseDto {
   @ApiProperty({ format: 'uuid' })
   createdBy!: string;
 
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  signingVersionId!: string | null;
+
   @ApiPropertyOptional({ format: 'date', nullable: true })
   effectiveDate!: Date | null;
 
@@ -85,6 +89,7 @@ export class ContractResponseDto {
       status: contract.status,
       partnerId: contract.partnerId,
       createdBy: contract.createdBy,
+      signingVersionId: contract.signingVersionId,
       effectiveDate: contract.effectiveDate,
       expiryDate: contract.expiryDate,
       extractedData: contract.extractedData,

@@ -42,6 +42,7 @@ import {
   InvitationResponseDto,
   SignerResponseDto,
 } from './dto/signer-response.dto.js';
+import { StartContractSigningDto } from './dto/start-contract-signing.dto.js';
 import { SignersService } from './signers.service.js';
 
 @ApiTags('contract signers')
@@ -49,7 +50,7 @@ import { SignersService } from './signers.service.js';
 @UseGuards(JwtAuthGuard)
 @Controller('contracts/:contractId/signers')
 export class ContractSignersController {
-  constructor(private readonly signersService: SignersService) { }
+  constructor(private readonly signersService: SignersService) {}
 
   @Post()
   @ApiOperation({ summary: 'Add a signer to an owned draft contract' })
@@ -78,7 +79,7 @@ export class ContractSignersController {
 @UseGuards(JwtAuthGuard)
 @Controller('appendices/:appendixId/signers')
 export class AppendixSignersController {
-  constructor(private readonly signersService: SignersService) { }
+  constructor(private readonly signersService: SignersService) {}
 
   @Post()
   @ApiOperation({ summary: 'Add a signer to an owned draft appendix' })
@@ -107,7 +108,7 @@ export class AppendixSignersController {
 @UseGuards(JwtAuthGuard)
 @Controller()
 export class SigningManagementController {
-  constructor(private readonly signersService: SignersService) { }
+  constructor(private readonly signersService: SignersService) {}
 
   @Post('contracts/:contractId/signing/start')
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -116,8 +117,9 @@ export class SigningManagementController {
   async startContract(
     @Param('contractId', new ParseUUIDPipe()) contractId: string,
     @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: StartContractSigningDto,
   ): Promise<void> {
-    await this.signersService.startContractSigning(contractId, user.id);
+    await this.signersService.startContractSigning(contractId, user.id, dto.versionId);
   }
 
   @Post('appendices/:appendixId/signing/start')
@@ -137,7 +139,7 @@ export class SigningManagementController {
 @UseGuards(JwtAuthGuard)
 @Controller('signers')
 export class SignersController {
-  constructor(private readonly signersService: SignersService) { }
+  constructor(private readonly signersService: SignersService) {}
 
   @Get('me')
   @ApiOperation({ summary: 'List signer rows assigned to the current account' })
@@ -199,7 +201,7 @@ export class SignersController {
 @ApiTags('guest signing')
 @Controller('guest-signing')
 export class GuestSigningController {
-  constructor(private readonly signersService: SignersService) { }
+  constructor(private readonly signersService: SignersService) {}
 
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)

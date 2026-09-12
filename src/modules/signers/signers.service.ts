@@ -59,7 +59,7 @@ const invitationSignerSelect = {
   otpExpiresAt: true,
   otpAttemptCount: true,
   otpLastSentAt: true,
-  contract: { select: { status: true } },
+  contract: { select: { status: true, signingVersionId: true } },
   appendix: { select: { status: true } },
 } as const;
 
@@ -215,26 +215,31 @@ export class SignersService {
     await this.prisma.contractSigner.delete({ where: { id: signerId } });
   }
 
-  async startContractSigning(contractId: string, ownerId: string): Promise<void> {
+  async startContractSigning(
+    contractId: string,
+    ownerId: string,
+    versionId: string,
+  ): Promise<void> {
     await this.prisma.$transaction(
       async (transaction) => {
         const contract = await transaction.contract.findFirst({
           where: { id: contractId, createdBy: ownerId },
           select: {
+            id: true,
             status: true,
+            signingVersionId: true,
             _count: {
-              select: { versions: true, signers: { where: { appendixId: null } } },
+              select: { signers: { where: { appendixId: null } } },
             },
           },
         });
         if (!contract) this.throwContractNotFound();
         this.assertContractDraft(contract.status);
-        if (contract._count.versions === 0) {
-          throw new ConflictException({
-            message: 'Create at least one contract version before requesting signatures.',
-            code: 'CONTRACT_VERSION_REQUIRED',
-          });
-        }
+        const version = await transaction.contractVersion.findFirst({
+          where: { id: versionId, contractId: contract.id },
+          select: { id: true },
+        });
+        if (!version) this.throwContractVersionNotFound();
         if (contract._count.signers === 0) {
           throw new ConflictException({
             message: 'Add at least one signer before requesting signatures.',
@@ -242,8 +247,16 @@ export class SignersService {
           });
         }
         const result = await transaction.contract.updateMany({
-          where: { id: contractId, createdBy: ownerId, status: ContractStatus.DRAFT },
-          data: { status: ContractStatus.PENDING_SIGNATURE },
+          where: {
+            id: contractId,
+            createdBy: ownerId,
+            status: ContractStatus.DRAFT,
+            signingVersionId: null,
+          },
+          data: {
+            status: ContractStatus.PENDING_SIGNATURE,
+            signingVersionId: version.id,
+          },
         });
         if (result.count !== 1) this.throwSigningStateChanged();
       },
@@ -468,9 +481,9 @@ export class SignersService {
           ...(dto.signerRole ? { signerRole: dto.signerRole.trim() } : {}),
           ...(invitation
             ? {
-              invitationTokenHash: invitation.hash,
-              invitationExpiresAt: invitation.expiresAt,
-            }
+                invitationTokenHash: invitation.hash,
+                invitationExpiresAt: invitation.expiresAt,
+              }
             : {}),
         },
         select: signerSelect,
@@ -487,9 +500,9 @@ export class SignersService {
         signer: SignerResponseDto.fromRecord(signer),
         ...(invitation
           ? {
-            invitationToken: invitation.token,
-            invitationExpiresAt: invitation.expiresAt,
-          }
+              invitationToken: invitation.token,
+              invitationExpiresAt: invitation.expiresAt,
+            }
           : {}),
       });
     } catch (error) {
@@ -514,7 +527,7 @@ export class SignersService {
           where: { id: signerId },
           select: {
             ...signerSelect,
-            contract: { select: { status: true } },
+            contract: { select: { status: true, signingVersionId: true } },
             appendix: { select: { status: true } },
           },
         });
@@ -644,7 +657,7 @@ export class SignersService {
 
   private assertSigningOpen(signer: {
     appendixId: string | null;
-    contract: { status: ContractStatus };
+    contract: { status: ContractStatus; signingVersionId: string | null };
     appendix: { status: AppendixStatus } | null;
   }): void {
     if (signer.appendixId) {
@@ -663,6 +676,12 @@ export class SignersService {
       throw new ConflictException({
         message: 'Contract signing is not open.',
         code: 'CONTRACT_SIGNING_NOT_OPEN',
+      });
+    }
+    if (!signer.contract.signingVersionId) {
+      throw new ConflictException({
+        message: 'The contract has no frozen signing version.',
+        code: 'CONTRACT_SIGNING_VERSION_NOT_FROZEN',
       });
     }
   }
@@ -720,6 +739,13 @@ export class SignersService {
 
   private throwContractNotFound(): never {
     throw new NotFoundException({ message: 'Contract was not found.', code: 'CONTRACT_NOT_FOUND' });
+  }
+
+  private throwContractVersionNotFound(): never {
+    throw new NotFoundException({
+      message: 'Contract version was not found.',
+      code: 'CONTRACT_VERSION_NOT_FOUND',
+    });
   }
 
   private throwAppendixNotFound(): never {

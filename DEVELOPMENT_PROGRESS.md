@@ -20,7 +20,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 | 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed        |
 | 3     | Partners, contracts, contract versions, appendices                                           | Completed        |
 | 4     | Signers, guest OTP, signing authorization, file hashing                                      | Ready for review |
-| 5     | Hardhat/Solidity, Merkle service, individual anchoring, verification                         | Pending          |
+| 5     | Hardhat/Solidity, Merkle service, individual anchoring, verification                         | In progress      |
 | 6     | Fixed/adaptive batching, QR, AI, reminders, notifications, reports, audit/admin              | Pending          |
 | 7     | Integration/E2E tests, Docker, CI, deployment hardening                                      | Pending          |
 
@@ -160,7 +160,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 - `POST /api/v1/contracts/:contractId/signers`
 - `GET /api/v1/contracts/:contractId/signers`
-- `POST /api/v1/contracts/:contractId/signing/start`
+- `POST /api/v1/contracts/:contractId/signing/start` with body `{ "versionId": "<uuid>" }`
 - `POST /api/v1/appendices/:appendixId/signers`
 - `GET /api/v1/appendices/:appendixId/signers`
 - `POST /api/v1/appendices/:appendixId/signing/start`
@@ -194,4 +194,25 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## Next Review Gate
 
-Review Stage 4 signer ownership, guest OTP/token behavior, signing state transitions, and file hashing before implementing blockchain/Merkle anchoring in Stage 5.
+Review the frozen signing-version invariant before correcting Merkle proofs and implementing blockchain verification.
+
+## Stage 5 Foundation: Frozen Signing Version
+
+- [x] Require the owner to select an explicit contract version when opening signing.
+- [x] Verify that the selected version belongs to the owned contract.
+- [x] Persist `contracts.signing_version_id` atomically with the transition to `PENDING_SIGNATURE`.
+- [x] Prevent concurrent signing-start requests from replacing the frozen version.
+- [x] Expose `signingVersionId` in contract responses and Swagger.
+- [x] Reject registered and guest signing authorization if a legacy signing contract has no frozen version.
+- [x] Backfill eligible legacy signing contracts to their latest existing version.
+- [x] Add PostgreSQL FK, uniqueness, and signing-state constraints.
+- [x] Apply migration `20260912010000_freeze_contract_signing_version` to Neon.
+
+### Frozen Signing Version Verification
+
+- Prisma schema format, validation, and client generation: passed (`7.10.0`).
+- Neon preflight found no signing-state contract without a version.
+- Migration applied successfully; all 7 migrations are current.
+- TypeScript production and seed typechecks: passed.
+- NestJS production build: passed.
+- Unit tests: 11 suites, 39 tests passed.

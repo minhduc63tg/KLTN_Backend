@@ -1,4 +1,4 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { jest } from '@jest/globals';
@@ -10,13 +10,25 @@ import { SignersService } from './signers.service.js';
 
 describe('SignersService', () => {
   const contractFindFirst = jest.fn();
+  const contractUpdateMany = jest.fn();
+  const contractVersionFindFirst = jest.fn();
   const signerCreate = jest.fn();
   const signerFindUnique = jest.fn();
   const signerUpdate = jest.fn();
   const signerUpdateMany = jest.fn();
   const userFindUnique = jest.fn();
+  const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
+    callback({
+      contract: {
+        findFirst: contractFindFirst,
+        updateMany: contractUpdateMany,
+      },
+      contractVersion: { findFirst: contractVersionFindFirst },
+    }),
+  );
   const prisma = {
     contract: { findFirst: contractFindFirst },
+    contractVersion: { findFirst: contractVersionFindFirst },
     contractSigner: {
       create: signerCreate,
       findUnique: signerFindUnique,
@@ -24,6 +36,7 @@ describe('SignersService', () => {
       updateMany: signerUpdateMany,
     },
     user: { findUnique: userFindUnique },
+    $transaction: transaction,
   } as unknown as PrismaService;
   const configuration: Record<string, unknown> = {
     JWT_REFRESH_SECRET: 'refresh-secret-with-at-least-32-characters',
@@ -57,6 +70,7 @@ describe('SignersService', () => {
 
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
   const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
+  const versionId = '9a988707-c34e-4558-b593-d86ca25abc18';
   const signerId = '4ad9ad1f-f663-49a6-b4f8-b3b73cbe3b38';
   const baseSigner = {
     id: signerId,
@@ -120,6 +134,51 @@ describe('SignersService', () => {
     );
   });
 
+  it('freezes the explicitly selected version when contract signing starts', async () => {
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+      signingVersionId: null,
+      _count: { signers: 2 },
+    });
+    contractVersionFindFirst.mockResolvedValue({ id: versionId });
+    contractUpdateMany.mockResolvedValue({ count: 1 });
+
+    await service.startContractSigning(contractId, ownerId, versionId);
+
+    expect(contractVersionFindFirst).toHaveBeenCalledWith({
+      where: { id: versionId, contractId },
+      select: { id: true },
+    });
+    expect(contractUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: contractId,
+        createdBy: ownerId,
+        status: ContractStatus.DRAFT,
+        signingVersionId: null,
+      },
+      data: {
+        status: ContractStatus.PENDING_SIGNATURE,
+        signingVersionId: versionId,
+      },
+    });
+  });
+
+  it('rejects a signing version that does not belong to the contract', async () => {
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+      signingVersionId: null,
+      _count: { signers: 1 },
+    });
+    contractVersionFindFirst.mockResolvedValue(null);
+
+    await expect(
+      service.startContractSigning(contractId, ownerId, versionId),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(contractUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('stores a keyed OTP hash and never the plaintext OTP', async () => {
     signerFindUnique.mockResolvedValue({
       ...baseSigner,
@@ -129,7 +188,10 @@ describe('SignersService', () => {
       otpExpiresAt: null,
       otpAttemptCount: 0,
       otpLastSentAt: null,
-      contract: { status: ContractStatus.PENDING_SIGNATURE },
+      contract: {
+        status: ContractStatus.PENDING_SIGNATURE,
+        signingVersionId: versionId,
+      },
       appendix: null,
     });
 
@@ -143,15 +205,35 @@ describe('SignersService', () => {
     expect(JSON.stringify(storedData)).not.toContain(result.developmentOtp);
   });
 
+  it('rejects signing authorization when no contract version was frozen', async () => {
+    signerFindUnique.mockResolvedValue({
+      ...baseSigner,
+      invitationTokenHash: 'a'.repeat(64),
+      invitationExpiresAt: new Date(Date.now() + 60_000),
+      otpHash: null,
+      otpExpiresAt: null,
+      otpAttemptCount: 0,
+      otpLastSentAt: null,
+      contract: {
+        status: ContractStatus.PENDING_SIGNATURE,
+        signingVersionId: null,
+      },
+      appendix: null,
+    });
+
+    await expect(
+      service.requestGuestOtp({ invitationToken: 'x'.repeat(43) }),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(signerUpdate).not.toHaveBeenCalled();
+  });
+
   it('rejects a registered signature when the signer row belongs to another account', async () => {
     signerFindUnique.mockResolvedValue({ userId: 'cf28233a-2243-44fb-a099-f765e4c99a15' });
 
     await expect(
-      service.signAsRegistered(
-        signerId,
-        ownerId,
-        { buffer: Buffer.from('signature') } as Express.Multer.File,
-      ),
+      service.signAsRegistered(signerId, ownerId, {
+        buffer: Buffer.from('signature'),
+      } as Express.Multer.File),
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });

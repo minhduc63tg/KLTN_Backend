@@ -36,12 +36,7 @@ describe('ContractsService', () => {
     uploadContractVersion,
     deleteImage,
   } as unknown as CloudinaryService;
-  const service = new ContractsService(
-    prisma,
-    partnersService,
-    hashingService,
-    cloudinaryService,
-  );
+  const service = new ContractsService(prisma, partnersService, hashingService, cloudinaryService);
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
   const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
   const draftContract = {
@@ -51,6 +46,7 @@ describe('ContractsService', () => {
     status: ContractStatus.DRAFT,
     partnerId: null,
     createdBy: ownerId,
+    signingVersionId: null,
     effectiveDate: null,
     expiryDate: null,
     extractedData: null,
