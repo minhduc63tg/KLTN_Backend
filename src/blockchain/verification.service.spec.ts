@@ -2,6 +2,7 @@ import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
+import { HashingService } from '../modules/hashing/hashing.service.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 import { VerificationService } from './verification.service.js';
@@ -23,7 +24,13 @@ describe('VerificationService', () => {
     anchorItem: { findFirst: anchorItemFindFirst },
   } as unknown as PrismaService;
   const blockchainService = { getAnchoredBatch } as unknown as BlockchainService;
-  const service = new VerificationService(prisma, new MerkleService(), blockchainService);
+  const hashingService = new HashingService();
+  const service = new VerificationService(
+    prisma,
+    new MerkleService(),
+    blockchainService,
+    hashingService,
+  );
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -70,18 +77,72 @@ describe('VerificationService', () => {
       contractVersionId,
       anchorBatchId,
       fileHash,
+      uploadedFileHash: null,
       merkleRoot: fileHash,
       txHash,
       chainBatchId: '7',
       chainTimestamp: '1789142400',
       executor,
       checks: {
+        uploadedFileMatchesVersion: null,
         fileHashMatchesAnchor: true,
         merkleProofValid: true,
         transactionConfirmed: true,
         onChainRootMatches: true,
       },
     });
+  });
+
+  it('hashes an uploaded document and verifies the actual bytes against the anchor', async () => {
+    const fileBuffer = Buffer.from('%PDF-1.7 frozen contract');
+    const uploadedFileHash = hashingService.hashBuffer(fileBuffer);
+    contractVersionFindFirst.mockResolvedValue({
+      id: contractVersionId,
+      contractId,
+      fileHash: uploadedFileHash,
+    });
+    anchorItemFindFirst.mockResolvedValue({
+      leafHash: uploadedFileHash,
+      merkleProof: [],
+      batch: { id: anchorBatchId, merkleRoot: uploadedFileHash, txHash },
+    });
+    getAnchoredBatch.mockResolvedValue({
+      batchId: 7n,
+      merkleRoot: uploadedFileHash,
+      timestamp: 1_789_142_400n,
+      executor,
+    });
+
+    const result = await service.verifyContractVersionFile(contractVersionId, ownerId, fileBuffer);
+
+    expect(result.verified).toBe(true);
+    expect(result.uploadedFileHash).toBe(uploadedFileHash);
+    expect(result.checks.uploadedFileMatchesVersion).toBe(true);
+    expect(result.checks.merkleProofValid).toBe(true);
+  });
+
+  it('returns an invalid result when uploaded document bytes do not match the version', async () => {
+    const fileBuffer = Buffer.from('%PDF-1.7 tampered contract');
+
+    const result = await service.verifyContractVersionFile(contractVersionId, ownerId, fileBuffer);
+
+    expect(result.verified).toBe(false);
+    expect(result.uploadedFileHash).toBe(hashingService.hashBuffer(fileBuffer));
+    expect(result.checks.uploadedFileMatchesVersion).toBe(false);
+    expect(result.checks.merkleProofValid).toBe(false);
+  });
+
+  it('rejects unsupported uploaded file contents before querying the database', async () => {
+    await expect(
+      service.verifyContractVersionFile(
+        contractVersionId,
+        ownerId,
+        Buffer.from('plain text is not a supported document'),
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'DOCUMENT_FILE_TYPE_UNSUPPORTED' }),
+    });
+    expect(contractVersionFindFirst).not.toHaveBeenCalled();
   });
 
   it('does not expose versions outside the owner frozen signing relation', async () => {

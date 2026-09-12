@@ -194,7 +194,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## Next Review Gate
 
-Review uploaded-file verification and appendix anchoring before adding public QR verification.
+Review Appendix verification before adding public QR verification.
 
 ## Stage 5 Foundation: Frozen Signing Version
 
@@ -288,3 +288,36 @@ Review uploaded-file verification and appendix anchoring before adding public QR
 - TypeScript typecheck and NestJS build: passed.
 - Unit tests: 15 suites, 63 tests passed.
 - No database migration was required because the on-chain batch ID is recovered from the existing `tx_hash` receipt.
+
+## Stage 5 Foundation: Uploaded-File Verification and Appendix Anchoring
+
+- [x] Add authenticated multipart verification for an uploaded contract document.
+- [x] Enforce the existing 20 MiB PDF/PNG/JPEG content validation before database access.
+- [x] Hash the uploaded bytes server-side and verify that hash through the stored Merkle proof.
+- [x] Report the uploaded-file/version comparison separately from the database/anchor comparison.
+- [x] Return `verified: false` for modified document bytes without treating integrity failure as a server error.
+- [x] Add authenticated individual anchoring for an owned signed Appendix.
+- [x] Resolve the Appendix hash from PostgreSQL; never accept an Appendix leaf hash from the client.
+- [x] Prevent anchoring an unsigned, non-owned, pending/submitted, or already confirmed Appendix.
+- [x] Reuse the same serializable reservation and blockchain submission status handling as contract versions.
+- [x] Extend anchor responses with an explicit `targetType`, `contractVersionId`, and `appendixId`.
+
+## Stage 5 Uploaded-File and Appendix APIs
+
+- `POST /api/v1/blockchain/verify/contract-version/:id/file`
+  - Bearer token and `multipart/form-data` required.
+  - File field: `file`.
+- `POST /api/v1/blockchain/anchor/appendix`
+  - Bearer token required.
+  - Body: `{ "appendixId": "<owned-signed-appendix-uuid>" }`.
+
+### Uploaded-File and Appendix Anchor Verification
+
+- Matching uploaded bytes produce a fully verified result: passed.
+- Modified uploaded bytes produce `verified: false`: passed.
+- Unsupported document contents are rejected before database access: passed.
+- Owned signed Appendix hash selection and anchoring: passed.
+- Non-owner, unsigned, and duplicate Appendix anchor rejection: passed.
+- TypeScript typecheck and NestJS build: passed.
+- Unit tests: 15 suites, 70 tests passed.
+- No database migration was required.

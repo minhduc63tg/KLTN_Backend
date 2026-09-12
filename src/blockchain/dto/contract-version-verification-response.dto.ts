@@ -1,6 +1,9 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 export class ContractVersionVerificationChecksDto {
+  @ApiProperty({ nullable: true })
+  uploadedFileMatchesVersion!: boolean | null;
+
   @ApiProperty()
   fileHashMatchesAnchor!: boolean;
 
@@ -29,6 +32,9 @@ export class ContractVersionVerificationResponseDto {
 
   @ApiProperty({ example: `0x${'a'.repeat(64)}` })
   fileHash!: string;
+
+  @ApiProperty({ nullable: true, example: `0x${'d'.repeat(64)}` })
+  uploadedFileHash!: string | null;
 
   @ApiProperty({ example: `0x${'b'.repeat(64)}` })
   merkleRoot!: string;

@@ -6,8 +6,16 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { Prisma } from '../generated/prisma/client.js';
-import { AnchorStatus, AnchoringStrategy, ContractStatus } from '../generated/prisma/enums.js';
-import { AnchorBatchResponseDto } from './dto/anchor-batch-response.dto.js';
+import {
+  AnchorStatus,
+  AnchoringStrategy,
+  AppendixStatus,
+  ContractStatus,
+} from '../generated/prisma/enums.js';
+import {
+  AnchorBatchResponseDto,
+  type AnchorResponseTarget,
+} from './dto/anchor-batch-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 
@@ -22,6 +30,13 @@ const ANCHORABLE_CONTRACT_STATUSES = new Set<ContractStatus>([
   ContractStatus.ACTIVE,
   ContractStatus.EXPIRED,
   ContractStatus.ARCHIVED,
+]);
+
+const ANCHORABLE_APPENDIX_STATUSES = new Set<AppendixStatus>([
+  AppendixStatus.SIGNED,
+  AppendixStatus.ACTIVE,
+  AppendixStatus.EXPIRED,
+  AppendixStatus.ARCHIVED,
 ]);
 
 const anchorBatchSelect = {
@@ -40,7 +55,7 @@ const anchorBatchSelect = {
 
 interface AnchorReservation {
   batch: Prisma.AnchorBatchGetPayload<{ select: typeof anchorBatchSelect }>;
-  contractVersionId: string;
+  target: AnchorResponseTarget;
 }
 
 @Injectable()
@@ -53,6 +68,15 @@ export class AnchoringService {
 
   async anchorContract(contractId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
     const reservation = await this.reserveFrozenSigningVersion(contractId, ownerId);
+    return this.submitReservation(reservation);
+  }
+
+  async anchorAppendix(appendixId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
+    const reservation = await this.reserveSignedAppendix(appendixId, ownerId);
+    return this.submitReservation(reservation);
+  }
+
+  private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
     const submittedAt = new Date();
 
     try {
@@ -75,7 +99,7 @@ export class AnchoringService {
     } catch (error) {
       await this.markBatchFailed(reservation.batch.id, error);
       throw new ServiceUnavailableException({
-        message: 'The contract version could not be anchored to the blockchain.',
+        message: 'The document could not be anchored to the blockchain.',
         code: 'BLOCKCHAIN_ANCHOR_FAILED',
       });
     }
@@ -94,7 +118,7 @@ export class AnchoringService {
         select: anchorBatchSelect,
       });
 
-      return AnchorBatchResponseDto.fromRecord(confirmedBatch, reservation.contractVersionId);
+      return AnchorBatchResponseDto.fromRecord(confirmedBatch, reservation.target);
     } catch {
       // The transaction may already be final on-chain. Keep the database batch
       // SUBMITTED so a later reconciliation step cannot accidentally resubmit it.
@@ -193,7 +217,10 @@ export class AnchoringService {
               select: anchorBatchSelect,
             });
 
-            return { batch, contractVersionId: contract.signingVersionId };
+            return {
+              batch,
+              target: { contractVersionId: contract.signingVersionId, appendixId: null },
+            };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
         );
@@ -215,6 +242,96 @@ export class AnchoringService {
     throw new ConflictException({
       message: 'Unable to reserve the frozen contract version for anchoring.',
       code: 'CONTRACT_ANCHOR_STATE_CHANGED',
+    });
+  }
+
+  private async reserveSignedAppendix(
+    appendixId: string,
+    ownerId: string,
+  ): Promise<AnchorReservation> {
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (transaction) => {
+            const appendix = await transaction.appendix.findFirst({
+              where: { id: appendixId, contract: { createdBy: ownerId } },
+              select: { id: true, status: true, fileHash: true },
+            });
+            if (!appendix) {
+              throw new NotFoundException({
+                message: 'Appendix was not found.',
+                code: 'APPENDIX_NOT_FOUND',
+              });
+            }
+            if (!ANCHORABLE_APPENDIX_STATUSES.has(appendix.status)) {
+              throw new ConflictException({
+                message: 'The appendix must be fully signed before it can be anchored.',
+                code: 'APPENDIX_NOT_READY_FOR_ANCHOR',
+              });
+            }
+
+            const existingAnchor = await transaction.anchorItem.findFirst({
+              where: {
+                appendixId: appendix.id,
+                batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
+              },
+              select: { batch: { select: { status: true } } },
+            });
+            if (existingAnchor) {
+              const confirmed = existingAnchor.batch.status === AnchorStatus.CONFIRMED;
+              throw new ConflictException({
+                message: confirmed
+                  ? 'The appendix has already been anchored.'
+                  : 'The appendix is already being anchored.',
+                code: confirmed ? 'APPENDIX_ALREADY_ANCHORED' : 'APPENDIX_ANCHOR_IN_PROGRESS',
+              });
+            }
+
+            const merkleResult = this.merkleService.buildMerkleRoot([appendix.fileHash]);
+            const item = merkleResult.items[0];
+            const batch = await transaction.anchorBatch.create({
+              data: {
+                strategy: AnchoringStrategy.INDIVIDUAL,
+                status: AnchorStatus.PENDING,
+                itemCount: 1,
+                merkleRoot: merkleResult.merkleRoot,
+                items: {
+                  create: {
+                    appendixId: appendix.id,
+                    leafHash: item.leafHash,
+                    merkleProof: item.merkleProof,
+                    position: item.position,
+                  },
+                },
+              },
+              select: anchorBatchSelect,
+            });
+
+            return {
+              batch,
+              target: { contractVersionId: null, appendixId: appendix.id },
+            };
+          },
+          { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+        );
+      } catch (error) {
+        const retryable =
+          error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034';
+        if (!retryable || attempt === 3) {
+          if (retryable) {
+            throw new ConflictException({
+              message: 'Another anchor request changed this appendix. Please retry.',
+              code: 'APPENDIX_ANCHOR_STATE_CHANGED',
+            });
+          }
+          throw error;
+        }
+      }
+    }
+
+    throw new ConflictException({
+      message: 'Unable to reserve the appendix for anchoring.',
+      code: 'APPENDIX_ANCHOR_STATE_CHANGED',
     });
   }
 

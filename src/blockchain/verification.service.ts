@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
+import { HashingService } from '../modules/hashing/hashing.service.js';
 import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
@@ -17,11 +18,30 @@ export class VerificationService {
     private readonly prisma: PrismaService,
     private readonly merkleService: MerkleService,
     private readonly blockchainService: BlockchainService,
+    private readonly hashingService: HashingService,
   ) {}
 
   async verifyContractVersion(
     contractVersionId: string,
     ownerId: string,
+  ): Promise<ContractVersionVerificationResponseDto> {
+    return this.verifyContractVersionHash(contractVersionId, ownerId, null);
+  }
+
+  async verifyContractVersionFile(
+    contractVersionId: string,
+    ownerId: string,
+    fileBuffer: Buffer,
+  ): Promise<ContractVersionVerificationResponseDto> {
+    this.hashingService.assertSupportedDocument(fileBuffer);
+    const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
+    return this.verifyContractVersionHash(contractVersionId, ownerId, uploadedFileHash);
+  }
+
+  private async verifyContractVersionHash(
+    contractVersionId: string,
+    ownerId: string,
+    uploadedFileHash: string | null,
   ): Promise<ContractVersionVerificationResponseDto> {
     const version = await this.prisma.contractVersion.findFirst({
       where: {
@@ -65,10 +85,14 @@ export class VerificationService {
     }
 
     const proof = this.parseProof(anchorItem.merkleProof);
+    const hashToVerify = uploadedFileHash ?? version.fileHash;
+    const uploadedFileMatchesVersion = uploadedFileHash
+      ? this.hashesEqual(uploadedFileHash, version.fileHash)
+      : null;
     const fileHashMatchesAnchor = this.hashesEqual(version.fileHash, anchorItem.leafHash);
     const merkleProofValid =
       proof !== null &&
-      this.merkleService.verifyProof(version.fileHash, proof, anchorItem.batch.merkleRoot);
+      this.merkleService.verifyProof(hashToVerify, proof, anchorItem.batch.merkleRoot);
 
     let onChainBatch;
     try {
@@ -85,6 +109,7 @@ export class VerificationService {
       onChainBatch !== null &&
       this.hashesEqual(onChainBatch.merkleRoot, anchorItem.batch.merkleRoot);
     const checks = {
+      uploadedFileMatchesVersion,
       fileHashMatchesAnchor,
       merkleProofValid,
       transactionConfirmed,
@@ -92,11 +117,12 @@ export class VerificationService {
     };
 
     return {
-      verified: Object.values(checks).every(Boolean),
+      verified: Object.values(checks).every((check) => check === null || check === true),
       contractId: version.contractId,
       contractVersionId: version.id,
       anchorBatchId: anchorItem.batch.id,
       fileHash: version.fileHash,
+      uploadedFileHash,
       merkleRoot: anchorItem.batch.merkleRoot,
       txHash: anchorItem.batch.txHash,
       chainBatchId: onChainBatch?.batchId.toString() ?? null,

@@ -15,12 +15,23 @@ interface AnchorBatchRecord {
   confirmedAt: Date | null;
 }
 
+export interface AnchorResponseTarget {
+  contractVersionId: string | null;
+  appendixId: string | null;
+}
+
 export class AnchorBatchResponseDto {
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
-  @ApiProperty({ format: 'uuid' })
-  contractVersionId!: string;
+  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX'] })
+  targetType!: 'CONTRACT_VERSION' | 'APPENDIX';
+
+  @ApiProperty({ format: 'uuid', nullable: true })
+  contractVersionId!: string | null;
+
+  @ApiProperty({ format: 'uuid', nullable: true })
+  appendixId!: string | null;
 
   @ApiProperty({ example: `0x${'a'.repeat(64)}` })
   merkleRoot!: string;
@@ -52,14 +63,19 @@ export class AnchorBatchResponseDto {
   @ApiProperty({ format: 'date-time', nullable: true })
   confirmedAt!: Date | null;
 
-  static fromRecord(record: AnchorBatchRecord, contractVersionId: string): AnchorBatchResponseDto {
+  static fromRecord(
+    record: AnchorBatchRecord,
+    target: AnchorResponseTarget,
+  ): AnchorBatchResponseDto {
     if (!record.merkleRoot) {
       throw new Error('A persisted anchor batch must have a Merkle root.');
     }
 
     return {
       id: record.id,
-      contractVersionId,
+      targetType: target.contractVersionId ? 'CONTRACT_VERSION' : 'APPENDIX',
+      contractVersionId: target.contractVersionId,
+      appendixId: target.appendixId,
       merkleRoot: record.merkleRoot,
       strategy: record.strategy,
       status: record.status,

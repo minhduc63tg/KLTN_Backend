@@ -1,7 +1,12 @@
 import { ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../database/prisma.service.js';
-import { AnchorStatus, AnchoringStrategy, ContractStatus } from '../generated/prisma/enums.js';
+import {
+  AnchorStatus,
+  AnchoringStrategy,
+  AppendixStatus,
+  ContractStatus,
+} from '../generated/prisma/enums.js';
 import { AnchoringService } from './anchoring.service.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
@@ -10,12 +15,14 @@ describe('AnchoringService', () => {
   const contractId = '8f631b66-c782-45c4-9740-b3efbf24a663';
   const ownerId = 'e4841dc0-f576-4108-b4ff-01e708aba399';
   const signingVersionId = '8d7c18fc-d60e-4488-bccb-eb5399e3fe1b';
+  const appendixId = '5c2cab31-e071-42cb-aefe-fe833253d833';
   const batchId = '701f95e8-ec23-4e43-88ef-b0c0183ba651';
   const fileHash = `0x${'a'.repeat(64)}`;
   const txHash = `0x${'b'.repeat(64)}`;
   const now = new Date('2026-09-12T00:00:00.000Z');
 
   const contractFindFirst = jest.fn();
+  const appendixFindFirst = jest.fn();
   const anchorItemFindFirst = jest.fn();
   const anchorBatchCreate = jest.fn();
   const anchorBatchUpdate = jest.fn();
@@ -56,6 +63,7 @@ describe('AnchoringService', () => {
     transaction.mockImplementation(async (callback: (client: unknown) => Promise<unknown>) =>
       callback({
         contract: { findFirst: contractFindFirst },
+        appendix: { findFirst: appendixFindFirst },
         anchorItem: { findFirst: anchorItemFindFirst },
         anchorBatch: { create: anchorBatchCreate },
       }),
@@ -95,7 +103,9 @@ describe('AnchoringService', () => {
     expect(result).toEqual(
       expect.objectContaining({
         id: batchId,
+        targetType: 'CONTRACT_VERSION',
         contractVersionId: signingVersionId,
+        appendixId: null,
         merkleRoot: fileHash,
         status: AnchorStatus.CONFIRMED,
         txHash,
@@ -182,5 +192,84 @@ describe('AnchoringService', () => {
     expect(anchorBatchUpdate).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: AnchorStatus.FAILED }) }),
     );
+  });
+
+  it('anchors only the persisted hash of an owned signed appendix', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      status: AppendixStatus.SIGNED,
+      fileHash,
+    });
+
+    const result = await service.anchorAppendix(appendixId, ownerId);
+
+    expect(appendixFindFirst).toHaveBeenCalledWith({
+      where: { id: appendixId, contract: { createdBy: ownerId } },
+      select: { id: true, status: true, fileHash: true },
+    });
+    expect(anchorBatchCreate).toHaveBeenCalledWith({
+      data: {
+        strategy: AnchoringStrategy.INDIVIDUAL,
+        status: AnchorStatus.PENDING,
+        itemCount: 1,
+        merkleRoot: fileHash,
+        items: {
+          create: {
+            appendixId,
+            leafHash: fileHash,
+            merkleProof: [],
+            position: 0,
+          },
+        },
+      },
+      select: expect.any(Object),
+    });
+    expect(anchorBatch).toHaveBeenCalledWith(fileHash);
+    expect(result).toEqual(
+      expect.objectContaining({
+        targetType: 'APPENDIX',
+        contractVersionId: null,
+        appendixId,
+        status: AnchorStatus.CONFIRMED,
+      }),
+    );
+  });
+
+  it('rejects an appendix before every signer has signed', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      status: AppendixStatus.PENDING_SIGNATURE,
+      fileHash,
+    });
+
+    await expect(service.anchorAppendix(appendixId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'APPENDIX_NOT_READY_FOR_ANCHOR' }),
+    });
+    expect(anchorBatchCreate).not.toHaveBeenCalled();
+  });
+
+  it('does not expose an appendix belonging to another account', async () => {
+    appendixFindFirst.mockResolvedValue(null);
+
+    await expect(service.anchorAppendix(appendixId, ownerId)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(anchorBatchCreate).not.toHaveBeenCalled();
+    expect(anchorBatch).not.toHaveBeenCalled();
+  });
+
+  it('prevents anchoring an already confirmed appendix again', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      status: AppendixStatus.SIGNED,
+      fileHash,
+    });
+    anchorItemFindFirst.mockResolvedValue({ batch: { status: AnchorStatus.CONFIRMED } });
+
+    await expect(service.anchorAppendix(appendixId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'APPENDIX_ALREADY_ANCHORED' }),
+    });
+    expect(anchorBatchCreate).not.toHaveBeenCalled();
+    expect(anchorBatch).not.toHaveBeenCalled();
   });
 });
