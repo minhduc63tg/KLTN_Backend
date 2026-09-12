@@ -216,3 +216,26 @@ Review the frozen signing-version invariant before correcting Merkle proofs and 
 - TypeScript production and seed typechecks: passed.
 - NestJS production build: passed.
 - Unit tests: 11 suites, 39 tests passed.
+
+## Stage 5 Foundation: Directional Merkle Proofs
+
+- [x] Preserve the SHA-256 hex-concatenation v1 root algorithm used by existing confirmed anchors.
+- [x] Normalize every leaf, sibling, and root to a canonical `0x`-prefixed SHA-256 value.
+- [x] Store every proof step as `{ hash, position: "left" | "right" }`.
+- [x] Propagate upper-level sibling proofs to every leaf in each subtree.
+- [x] Duplicate the final node deterministically when a tree level has an odd node count.
+- [x] Add local `verifyProof()` verification with malformed/tampered proof rejection.
+- [x] Add compatibility coverage with a stable v1 Merkle root test vector.
+- [x] Add a guarded data migration for legacy one/two-item proofs.
+
+### Directional Merkle Proof Verification
+
+- Empty and malformed hash validation: passed.
+- Single-leaf proof: passed.
+- Even four-leaf proof and direction vectors: passed for every leaf.
+- Odd three/five-leaf proof: passed for every leaf.
+- Tampered leaf, sibling, direction, and root rejection: passed.
+- Migration `20260912020000_directional_merkle_proofs` applied successfully; all 8 migrations are current.
+- Confirmed legacy anchor items verified after migration: 2/2.
+- TypeScript typecheck and NestJS build: passed.
+- Unit tests: 12 suites, 45 tests passed.
