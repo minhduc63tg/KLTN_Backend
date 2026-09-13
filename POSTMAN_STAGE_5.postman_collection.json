@@ -1,0 +1,1239 @@
+{
+  "info": {
+    "_postman_id": "3b56f129-3a7d-4ea7-a92e-f476ee2d9ce4",
+    "name": "KLTN Backend - Stage 5 Signing, Blockchain and Public Verification",
+    "description": "Stage 5 end-to-end collection. Configure Neon, Cloudinary, Resend and blockchain first. Set four unique real email variables. Paste registration OTPs from email into the collection variables before verification. Existing verified accounts may skip registration and use login. Select the same document for hashing, upload and verification, plus a signature image for signing. Run requests in numeric order.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000/api/v1", "type": "string" },
+    { "key": "runSuffix", "value": "", "type": "string" },
+    { "key": "ownerEmail", "value": "", "type": "string" },
+    { "key": "registeredSignerEmail", "value": "", "type": "string" },
+    { "key": "guestEmail", "value": "", "type": "string" },
+    { "key": "appendixGuestEmail", "value": "", "type": "string" },
+    { "key": "testPassword", "value": "StrongPassword@123", "type": "string" },
+    { "key": "ownerRegistrationOtp", "value": "", "type": "string" },
+    { "key": "signerRegistrationOtp", "value": "", "type": "string" },
+    { "key": "ownerAccessToken", "value": "", "type": "string" },
+    { "key": "ownerRefreshToken", "value": "", "type": "string" },
+    { "key": "signerAccessToken", "value": "", "type": "string" },
+    { "key": "signerRefreshToken", "value": "", "type": "string" },
+    { "key": "fileHash", "value": "", "type": "string" },
+    { "key": "contractId", "value": "", "type": "string" },
+    { "key": "contractVersionId", "value": "", "type": "string" },
+    { "key": "contractAnchorBatchId", "value": "", "type": "string" },
+    { "key": "contractTxHash", "value": "", "type": "string" },
+    { "key": "contractVerificationCode", "value": "", "type": "string" },
+    { "key": "contractVerificationPath", "value": "", "type": "string" },
+    { "key": "registeredSignerId", "value": "", "type": "string" },
+    { "key": "guestSignerId", "value": "", "type": "string" },
+    { "key": "invitationToken", "value": "", "type": "string" },
+    { "key": "developmentOtp", "value": "", "type": "string" },
+    { "key": "guestSigningToken", "value": "", "type": "string" },
+    { "key": "appendixContractId", "value": "", "type": "string" },
+    { "key": "appendixId", "value": "", "type": "string" },
+    { "key": "appendixGuestSignerId", "value": "", "type": "string" },
+    { "key": "appendixAnchorBatchId", "value": "", "type": "string" },
+    { "key": "appendixTxHash", "value": "", "type": "string" },
+    { "key": "appendixVerificationCode", "value": "", "type": "string" },
+    { "key": "appendixVerificationPath", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "00 - Health check",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;",
+              "pm.collectionVariables.set('runSuffix', suffix);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('API is reachable', function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{baseUrl}}/health",
+        "description": "The backend must be running before executing the remaining requests."
+      }
+    },
+    {
+      "name": "01 - Contract signing, frozen-version anchoring and public verification",
+      "item": [
+        {
+          "name": "01 - Register owner",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const suffix = `${Date.now()}-${Math.floor(Math.random() * 100000)}`;",
+                  "pm.collectionVariables.set('runSuffix', suffix);",
+                  "pm.expect(pm.collectionVariables.get('ownerEmail'), 'Set ownerEmail to a real email').to.match(/^[^@]+@[^@]+$/);",
+                  "pm.expect(pm.collectionVariables.get('registeredSignerEmail'), 'Set registeredSignerEmail to a real email').to.match(/^[^@]+@[^@]+$/);",
+                  "pm.expect(pm.collectionVariables.get('guestEmail'), 'Set guestEmail to a real email').to.match(/^[^@]+@[^@]+$/);",
+                  "pm.expect(pm.collectionVariables.get('appendixGuestEmail'), 'Set appendixGuestEmail to a real email').to.match(/^[^@]+@[^@]+$/);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Owner registered - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.expiresAt).to.be.a('string').and.not.empty;",
+                  "console.log('Paste the owner email OTP into ownerRegistrationOtp, then run Verify owner registration.');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{testPassword}}\",\n  \"fullName\": \"Stage 5 Owner\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "02 - Verify owner registration - PASTE EMAIL OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Owner email verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('ownerAccessToken', body.accessToken);",
+                  "pm.collectionVariables.set('ownerRefreshToken', body.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"otp\": \"{{ownerRegistrationOtp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register/verify"
+          }
+        },
+        {
+          "name": "03 - Login owner - USE FOR AN EXISTING ACCOUNT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Owner logged in - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('ownerAccessToken', body.accessToken);",
+                  "pm.collectionVariables.set('ownerRefreshToken', body.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{ownerEmail}}\",\n  \"password\": \"{{testPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login",
+            "description": "Skip this request when owner registration verification just succeeded. Otherwise use it with an existing verified account."
+          }
+        },
+        {
+          "name": "04 - Register account signer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Signer registered - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.expiresAt).to.be.a('string').and.not.empty;",
+                  "console.log('Paste the signer email OTP into signerRegistrationOtp, then run Verify signer registration.');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{registeredSignerEmail}}\",\n  \"password\": \"{{testPassword}}\",\n  \"fullName\": \"Stage 5 Registered Signer\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register"
+          }
+        },
+        {
+          "name": "05 - Verify signer registration - PASTE EMAIL OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Signer email verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('signerAccessToken', body.accessToken);",
+                  "pm.collectionVariables.set('signerRefreshToken', body.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{registeredSignerEmail}}\",\n  \"otp\": \"{{signerRegistrationOtp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/register/verify"
+          }
+        },
+        {
+          "name": "06 - Login signer - USE FOR AN EXISTING ACCOUNT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Signer logged in - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('signerAccessToken', body.accessToken);",
+                  "pm.collectionVariables.set('signerRefreshToken', body.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{registeredSignerEmail}}\",\n  \"password\": \"{{testPassword}}\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/login",
+            "description": "Skip this request when signer registration verification just succeeded. Otherwise use it with an existing verified account."
+          }
+        },
+        {
+          "name": "07 - Hash document file - SELECT A FILE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('File hashed - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.fileHash).to.match(/^0x[0-9a-f]{64}$/);",
+                  "pm.collectionVariables.set('fileHash', body.fileHash);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/hashing/file",
+            "description": "Open Body > form-data and select a PDF, PNG, or JPEG for the file key. Do not manually set Content-Type."
+          }
+        },
+        {
+          "name": "08 - Create draft contract",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract created - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.status).to.eql('DRAFT');",
+                  "pm.collectionVariables.set('contractId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"S5-PM-{{runSuffix}}\",\n  \"title\": \"Stage 5 Postman contract\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts"
+          }
+        },
+        {
+          "name": "09 - Create contract version - SELECT THE SAME FILE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract version created - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.contractId).to.eql(pm.collectionVariables.get('contractId'));",
+                  "pm.expect(body.versionNumber).to.eql(1);",
+                  "pm.expect(body.fileHash).to.eql(pm.collectionVariables.get('fileHash'));",
+                  "pm.collectionVariables.set('contractVersionId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "file", "type": "file", "src": [] },
+                { "key": "changeNote", "value": "Initial Stage 5 signing version", "type": "text" }
+              ]
+            },
+            "url": "{{baseUrl}}/contracts/{{contractId}}/versions",
+            "description": "Select the exact same PDF/PNG/JPEG used by the hashing request. Do not manually set Content-Type."
+          }
+        },
+        {
+          "name": "10 - Add registered signer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Registered signer added - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.signer.userId).to.be.a('string').and.not.empty;",
+                  "pm.expect(body.invitationToken).to.eql(undefined);",
+                  "pm.collectionVariables.set('registeredSignerId', body.signer.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Registered Signer\",\n  \"email\": \"{{registeredSignerEmail}}\",\n  \"signerRole\": \"Party B representative\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts/{{contractId}}/signers"
+          }
+        },
+        {
+          "name": "11 - Add guest signer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Guest signer added - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.signer.userId).to.eql(null);",
+                  "pm.expect(body.invitationToken).to.be.a('string').and.not.empty;",
+                  "pm.collectionVariables.set('guestSignerId', body.signer.id);",
+                  "pm.collectionVariables.set('invitationToken', body.invitationToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Guest Signer\",\n  \"email\": \"{{guestEmail}}\",\n  \"signerRole\": \"Party C representative\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts/{{contractId}}/signers"
+          }
+        },
+        {
+          "name": "12 - List contract signers",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Signer list returned - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body).to.be.an('array').with.lengthOf(2);",
+                  "pm.expect(JSON.stringify(body)).not.to.include('otpHash');",
+                  "pm.expect(JSON.stringify(body)).not.to.include('invitationTokenHash');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/contracts/{{contractId}}/signers"
+          }
+        },
+        {
+          "name": "13 - Start contract signing and freeze version",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract signing opened - 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"versionId\": \"{{contractVersionId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts/{{contractId}}/signing/start"
+          }
+        },
+        {
+          "name": "14 - Registered signer lists own assignments",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Own signer assignments returned - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.some((item) => item.id === pm.collectionVariables.get('registeredSignerId'))).to.eql(true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{signerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/signers/me"
+          }
+        },
+        {
+          "name": "15 - Registered signer signs - SELECT SIGNATURE IMAGE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Registered signer signed - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.status).to.eql('SIGNED');",
+                  "pm.expect(body.signedAt).to.be.a('string').and.not.empty;"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{signerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "signature", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/signers/{{registeredSignerId}}/sign",
+            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+          }
+        },
+        {
+          "name": "16 - Verify contract is partially signed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract fetched - 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Contract is PARTIALLY_SIGNED', function () { pm.expect(pm.response.json().status).to.eql('PARTIALLY_SIGNED'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/contracts/{{contractId}}"
+          }
+        },
+        {
+          "name": "17 - Guest requests OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('OTP challenge created - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "if (body.developmentOtp) {",
+                  "  pm.collectionVariables.set('developmentOtp', body.developmentOtp);",
+                  "} else {",
+                  "  console.log('Paste the guest OTP from email into developmentOtp.');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invitationToken\": \"{{invitationToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/guest-signing/otp/request"
+          }
+        },
+        {
+          "name": "18 - Guest verifies OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('OTP verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.signerId).to.eql(pm.collectionVariables.get('guestSignerId'));",
+                  "pm.expect(body.contractId).to.eql(pm.collectionVariables.get('contractId'));",
+                  "pm.expect(body.appendixId).to.eql(null);",
+                  "pm.collectionVariables.set('guestSigningToken', body.guestSigningToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invitationToken\": \"{{invitationToken}}\",\n  \"otp\": \"{{developmentOtp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/guest-signing/otp/verify"
+          }
+        },
+        {
+          "name": "19 - Guest signs exact contract - SELECT SIGNATURE IMAGE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Guest signed - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.id).to.eql(pm.collectionVariables.get('guestSignerId'));",
+                  "pm.expect(body.status).to.eql('SIGNED');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "signature", "type": "file", "src": [] },
+                { "key": "guestSigningToken", "value": "{{guestSigningToken}}", "type": "text" }
+              ]
+            },
+            "url": "{{baseUrl}}/guest-signing/signers/{{guestSignerId}}/sign",
+            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+          }
+        },
+        {
+          "name": "20 - Verify contract is fully signed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract fetched - 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Contract is SIGNED', function () { pm.expect(pm.response.json().status).to.eql('SIGNED'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/contracts/{{contractId}}"
+          }
+        },
+        {
+          "name": "21 - Anchor frozen contract version",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract anchored - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('CONTRACT_VERSION');",
+                  "pm.expect(body.contractVersionId).to.eql(pm.collectionVariables.get('contractVersionId'));",
+                  "pm.expect(body.status).to.eql('CONFIRMED');",
+                  "pm.collectionVariables.set('contractAnchorBatchId', body.id);",
+                  "pm.collectionVariables.set('contractTxHash', body.txHash);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"contractId\": \"{{contractId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/blockchain/anchor"
+          }
+        },
+        {
+          "name": "22 - Verify stored frozen contract version",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Stored Contract Version verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.contractVersionId).to.eql(pm.collectionVariables.get('contractVersionId'));",
+                  "pm.expect(body.checks.uploadedFileMatchesVersion).to.eql(null);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/verify/contract-version/{{contractVersionId}}"
+          }
+        },
+        {
+          "name": "23 - Verify uploaded contract file - SELECT THE SAME FILE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Uploaded Contract Version verified - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.checks.uploadedFileMatchesVersion).to.eql(true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/blockchain/verify/contract-version/{{contractVersionId}}/file",
+            "description": "Select the exact document uploaded as the frozen Contract Version."
+          }
+        },
+        {
+          "name": "24 - Issue or rotate Contract Version QR code",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Contract verification code issued - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('CONTRACT_VERSION');",
+                  "pm.expect(body.verificationCode).to.match(/^[A-Za-z0-9_-]{43}$/);",
+                  "pm.collectionVariables.set('contractVerificationCode', body.verificationCode);",
+                  "pm.collectionVariables.set('contractVerificationPath', body.verificationPath);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/qr/contract-version/{{contractVersionId}}",
+            "description": "Calling this request again rotates the code and invalidates the previous QR."
+          }
+        },
+        {
+          "name": "25 - Publicly verify Contract Version code - NO JWT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Public Contract Version verification - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.targetType).to.eql('CONTRACT_VERSION');",
+                  "pm.expect(body).not.to.have.property('contractVersionId');",
+                  "pm.expect(body).not.to.have.property('anchorBatchId');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/public/verification/{{contractVerificationCode}}"
+          }
+        },
+        {
+          "name": "26 - Publicly verify uploaded contract file - NO JWT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Public uploaded Contract Version verification - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.checks.uploadedFileMatchesDocument).to.eql(true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/public/verification/{{contractVerificationCode}}/file",
+            "description": "Select the exact document uploaded as the frozen Contract Version."
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 - Appendix signing, anchoring and public verification",
+      "item": [
+        {
+          "name": "01 - Create second draft contract",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix parent contract created - 201', function () { pm.response.to.have.status(201); });",
+                  "pm.collectionVariables.set('appendixContractId', pm.response.json().id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"S5-APP-PM-{{runSuffix}}\",\n  \"title\": \"Stage 5 Appendix parent contract\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts"
+          }
+        },
+        {
+          "name": "02 - Create appendix",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix created - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.status).to.eql('DRAFT');",
+                  "pm.collectionVariables.set('appendixId', body.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"PL-{{runSuffix}}\",\n  \"title\": \"Stage 5 Postman appendix\",\n  \"fileUrl\": \"https://files.example.com/appendices/stage5-appendix.pdf\",\n  \"fileHash\": \"{{fileHash}}\"\n}"
+            },
+            "url": "{{baseUrl}}/contracts/{{appendixContractId}}/appendices"
+          }
+        },
+        {
+          "name": "03 - Add appendix guest signer",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix guest added - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.signer.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
+                  "pm.collectionVariables.set('appendixGuestSignerId', body.signer.id);",
+                  "pm.collectionVariables.set('invitationToken', body.invitationToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fullName\": \"Appendix Guest Signer\",\n  \"email\": \"{{appendixGuestEmail}}\",\n  \"signerRole\": \"Appendix approver\"\n}"
+            },
+            "url": "{{baseUrl}}/appendices/{{appendixId}}/signers"
+          }
+        },
+        {
+          "name": "04 - Start appendix signing",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix signing opened - 204', function () { pm.response.to.have.status(204); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/appendices/{{appendixId}}/signing/start"
+          }
+        },
+        {
+          "name": "05 - Appendix guest requests OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix OTP challenge created - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "if (body.developmentOtp) {",
+                  "  pm.collectionVariables.set('developmentOtp', body.developmentOtp);",
+                  "} else {",
+                  "  console.log('Paste the Appendix guest OTP from email into developmentOtp.');",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invitationToken\": \"{{invitationToken}}\"\n}"
+            },
+            "url": "{{baseUrl}}/guest-signing/otp/request"
+          }
+        },
+        {
+          "name": "06 - Appendix guest verifies OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix OTP verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.signerId).to.eql(pm.collectionVariables.get('appendixGuestSignerId'));",
+                  "pm.expect(body.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
+                  "pm.collectionVariables.set('guestSigningToken', body.guestSigningToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"invitationToken\": \"{{invitationToken}}\",\n  \"otp\": \"{{developmentOtp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/guest-signing/otp/verify"
+          }
+        },
+        {
+          "name": "07 - Appendix guest signs - SELECT SIGNATURE IMAGE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix guest signed - 200', function () { pm.response.to.have.status(200); });",
+                  "pm.expect(pm.response.json().status).to.eql('SIGNED');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "signature", "type": "file", "src": [] },
+                { "key": "guestSigningToken", "value": "{{guestSigningToken}}", "type": "text" }
+              ]
+            },
+            "url": "{{baseUrl}}/guest-signing/signers/{{appendixGuestSignerId}}/sign",
+            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+          }
+        },
+        {
+          "name": "08 - Verify appendix is signed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix fetched - 200', function () { pm.response.to.have.status(200); });",
+                  "pm.test('Appendix is SIGNED', function () { pm.expect(pm.response.json().status).to.eql('SIGNED'); });"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/appendices/{{appendixId}}"
+          }
+        },
+        {
+          "name": "09 - Anchor signed Appendix",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix anchored - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('APPENDIX');",
+                  "pm.expect(body.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
+                  "pm.expect(body.status).to.eql('CONFIRMED');",
+                  "pm.collectionVariables.set('appendixAnchorBatchId', body.id);",
+                  "pm.collectionVariables.set('appendixTxHash', body.txHash);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"appendixId\": \"{{appendixId}}\"\n}"
+            },
+            "url": "{{baseUrl}}/blockchain/anchor/appendix"
+          }
+        },
+        {
+          "name": "10 - Verify stored Appendix",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Stored Appendix verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
+                  "pm.expect(body.checks.uploadedFileMatchesAppendix).to.eql(null);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/verify/appendix/{{appendixId}}"
+          }
+        },
+        {
+          "name": "11 - Verify uploaded Appendix file - SELECT THE HASHED FILE",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Uploaded Appendix verified - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.checks.uploadedFileMatchesAppendix).to.eql(true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/blockchain/verify/appendix/{{appendixId}}/file",
+            "description": "Select the same document used by the initial hashing request."
+          }
+        },
+        {
+          "name": "12 - Issue or rotate Appendix QR code",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix verification code issued - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('APPENDIX');",
+                  "pm.expect(body.verificationCode).to.match(/^[A-Za-z0-9_-]{43}$/);",
+                  "pm.collectionVariables.set('appendixVerificationCode', body.verificationCode);",
+                  "pm.collectionVariables.set('appendixVerificationPath', body.verificationPath);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+            },
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/qr/appendix/{{appendixId}}",
+            "description": "Calling this request again rotates the code and invalidates the previous QR."
+          }
+        },
+        {
+          "name": "13 - Publicly verify Appendix code - NO JWT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Public Appendix verification - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.targetType).to.eql('APPENDIX');",
+                  "pm.expect(body).not.to.have.property('appendixId');",
+                  "pm.expect(body).not.to.have.property('anchorBatchId');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/public/verification/{{appendixVerificationCode}}"
+          }
+        },
+        {
+          "name": "14 - Publicly verify uploaded Appendix file - NO JWT",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Public uploaded Appendix verification - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.checks.uploadedFileMatchesDocument).to.eql(true);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [{ "key": "file", "type": "file", "src": [] }]
+            },
+            "url": "{{baseUrl}}/public/verification/{{appendixVerificationCode}}/file",
+            "description": "Select the same document used by the initial hashing request."
+          }
+        }
+      ]
+    }
+  ]
+}

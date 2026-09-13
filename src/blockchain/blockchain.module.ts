@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { PassportModule } from '@nestjs/passport';
 import { HashingModule } from '../modules/hashing/hashing.module.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
@@ -7,7 +8,7 @@ import { BlockchainController } from './blockchain.controller.js';
 import { VerificationService } from './verification.service.js';
 
 @Module({
-  imports: [HashingModule],
+  imports: [PassportModule.register({ defaultStrategy: 'jwt' }), HashingModule],
   controllers: [BlockchainController],
   providers: [BlockchainService, MerkleService, AnchoringService, VerificationService],
   exports: [BlockchainService, MerkleService, AnchoringService, VerificationService],

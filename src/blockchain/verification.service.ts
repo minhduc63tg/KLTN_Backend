@@ -13,11 +13,11 @@ import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 import type { MerkleProofStep } from './types/merkle-proof.type.js';
 
-type AnchorTargetWhere =
+export type AnchorTargetWhere =
   | { contractVersionId: string; appendixId?: never }
   | { appendixId: string; contractVersionId?: never };
 
-interface StoredVerificationChecks {
+export interface AnchorIntegrityChecks {
   uploadedFileMatchesStoredHash: boolean | null;
   fileHashMatchesAnchor: boolean;
   merkleProofValid: boolean;
@@ -25,7 +25,7 @@ interface StoredVerificationChecks {
   onChainRootMatches: boolean;
 }
 
-interface StoredVerificationResult {
+export interface AnchorIntegrityResult {
   verified: boolean;
   anchorBatchId: string;
   fileHash: string;
@@ -35,7 +35,7 @@ interface StoredVerificationResult {
   chainBatchId: string | null;
   chainTimestamp: string | null;
   executor: string | null;
-  checks: StoredVerificationChecks;
+  checks: AnchorIntegrityChecks;
 }
 
 @Injectable()
@@ -98,7 +98,7 @@ export class VerificationService {
       });
     }
 
-    const result = await this.verifyStoredAnchor(
+    const result = await this.verifyAnchorIntegrity(
       { contractVersionId: version.id },
       version.fileHash,
       uploadedFileHash,
@@ -144,7 +144,7 @@ export class VerificationService {
       });
     }
 
-    const result = await this.verifyStoredAnchor(
+    const result = await this.verifyAnchorIntegrity(
       { appendixId: appendix.id },
       appendix.fileHash,
       uploadedFileHash,
@@ -174,13 +174,13 @@ export class VerificationService {
     };
   }
 
-  private async verifyStoredAnchor(
+  async verifyAnchorIntegrity(
     targetWhere: AnchorTargetWhere,
     storedFileHash: string,
     uploadedFileHash: string | null,
     missingAnchorMessage: string,
     missingAnchorCode: string,
-  ): Promise<StoredVerificationResult> {
+  ): Promise<AnchorIntegrityResult> {
     const anchorItem = await this.prisma.anchorItem.findFirst({
       where: {
         ...targetWhere,

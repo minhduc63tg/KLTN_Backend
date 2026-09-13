@@ -190,11 +190,11 @@ This file tracks completed work, review checkpoints, and the next implementation
 - Live Neon-backed smoke flow passed: file hash → registered signer → `PARTIALLY_SIGNED` → guest OTP/token → guest signature → `SIGNED`.
 - Temporary smoke accounts, sessions, contract, versions, and signers were removed after verification.
 - Dependency audit: 0 known vulnerabilities.
-- Importable Postman collection added for the complete Contract and Appendix Stage 4 signing flows.
+- Contract and Appendix Stage 4 signing scenarios are preserved in the current Stage 5 Postman collection.
 
 ## Next Review Gate
 
-Review the authenticated verification surface before designing public verification codes and QR access.
+Review public verification and frontend QR integration before starting AI extraction.
 
 ## Stage 5 Foundation: Frozen Signing Version
 
@@ -351,3 +351,48 @@ Review the authenticated verification surface before designing public verificati
 - TypeScript typecheck and NestJS build: passed.
 - Unit tests: 15 suites, 75 tests passed, including 15 verification-service tests.
 - No database migration was required.
+
+## Stage 5 Foundation: Public Verification and QR Access
+
+- [x] Add a dedicated `qr` module with authenticated publication endpoints and public verification endpoints.
+- [x] Generate 256-bit opaque Base64URL verification codes and persist only their SHA-256 hashes.
+- [x] Issue codes only for an owned frozen Contract Version or owned Appendix with a confirmed anchor.
+- [x] Upsert by target so explicitly issuing a new code rotates and invalidates the previous QR code.
+- [x] Keep the public response free of internal UUIDs, file URLs, signer data, and account information.
+- [x] Reuse the shared Merkle proof, transaction receipt, event, and smart-contract root verification core.
+- [x] Support public uploaded-file verification with the existing PDF/PNG/JPEG and 20 MiB restrictions.
+- [x] Return the same not-found result for malformed and unknown codes to avoid a code-validity oracle.
+- [x] Add PostgreSQL uniqueness, FK, target-XOR, and lowercase SHA-256 constraints.
+
+## Stage 5 Public Verification APIs
+
+- `POST /api/v1/qr/contract-version/:id`
+  - Bearer token required.
+  - Issues or rotates the public code for an owned anchored frozen version.
+- `POST /api/v1/qr/appendix/:id`
+  - Bearer token required.
+  - Issues or rotates the public code for an owned anchored Appendix.
+- `GET /api/v1/public/verification/:code`
+  - No authentication required.
+  - Verifies the published document metadata and blockchain anchor.
+- `POST /api/v1/public/verification/:code/file`
+  - No authentication required; `multipart/form-data` field `file`.
+  - Hashes uploaded bytes and verifies them against the published document and blockchain anchor.
+
+### Public Verification and QR Notes
+
+- The issue response contains `verificationCode` once and a relative `verificationPath` for the frontend to prefix with its public origin and encode as a QR code.
+- Issuing again rotates the code; previously printed or shared QR codes stop resolving.
+- Public metadata is limited to target type, contract/document codes, title, version number, hashes, transaction data, and independent integrity checks.
+
+### Public Verification Validation
+
+- Prisma format, validation, and client generation: passed (`7.10.0`).
+- Migration `20260912030000_public_verification_codes` applied successfully to Neon; all 9 migrations are current.
+- Opaque-code hashing, ownership/anchor publication rules, rotation upsert, public metadata mapping, file hashing, and uniform not-found behavior: passed.
+- TypeScript production and seed typechecks: passed.
+- NestJS production build: passed.
+- NestJS runtime startup, PostgreSQL connection, QR route registration, and `/api/v1/health` smoke test: passed.
+- Added the missing `PassportModule` wiring to `BlockchainModule` discovered by the runtime smoke test.
+- Unit tests: 16 suites, 82 tests passed.
+- Renamed the Postman artifact to `POSTMAN_STAGE_5.postman_collection.json` and updated it for registration OTP, multipart version/signature uploads, frozen-version anchoring, Appendix anchoring, authenticated verification, and public QR verification.

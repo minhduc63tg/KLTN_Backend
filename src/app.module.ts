@@ -8,6 +8,7 @@ import { ContractsModule } from './modules/contracts/contracts.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { HashingModule } from './modules/hashing/hashing.module.js';
 import { PartnersModule } from './modules/partners/partners.module.js';
+import { QrModule } from './modules/qr/qr.module.js';
 import { SignersModule } from './modules/signers/signers.module.js';
 import { BlockchainModule } from './blockchain/blockchain.module.js';
 
@@ -27,6 +28,7 @@ import { BlockchainModule } from './blockchain/blockchain.module.js';
     SignersModule,
     HealthModule,
     BlockchainModule,
+    QrModule,
   ],
 })
-export class AppModule { }
+export class AppModule {}

@@ -1,0 +1,21 @@
+import { ApiProperty } from '@nestjs/swagger';
+
+export class IssuePublicVerificationResponseDto {
+  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX'] })
+  targetType!: 'CONTRACT_VERSION' | 'APPENDIX';
+
+  @ApiProperty({
+    description: 'Opaque code returned only when it is issued or rotated',
+    example: 'IuWaVQ7x0zbfz0Y3d6FAiYUdBxPvlNDpkf9SgQvZqRk',
+  })
+  verificationCode!: string;
+
+  @ApiProperty({
+    description: 'Relative public endpoint path to encode in a QR code',
+    example: '/api/v1/public/verification/IuWaVQ7x0zbfz0Y3d6FAiYUdBxPvlNDpkf9SgQvZqRk',
+  })
+  verificationPath!: string;
+
+  @ApiProperty({ format: 'date-time' })
+  issuedAt!: string;
+}

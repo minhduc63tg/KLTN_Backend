@@ -83,27 +83,28 @@ enum AnchorStatus {
 }
 
 model User {
-  id                          String            @id @default(uuid()) @db.Uuid
-  email                       String            @unique @db.VarChar(320)
-  phone                       String?           @db.VarChar(30)
-  passwordHash                String            @map("password_hash") @db.VarChar(255)
-  fullName                    String            @map("full_name") @db.VarChar(255)
-  avatarUrl                   String?           @map("avatar_url") @db.VarChar(2048)
-  avatarPublicId              String?           @map("avatar_public_id") @db.VarChar(255)
-  role                        UserRole          @default(USER)
-  emailVerifiedAt             DateTime?         @map("email_verified_at") @db.Timestamptz(6)
-  registrationOtpHash         String?           @map("registration_otp_hash") @db.VarChar(64)
-  registrationOtpExpiresAt    DateTime?         @map("registration_otp_expires_at") @db.Timestamptz(6)
-  registrationOtpAttemptCount Int               @default(0) @map("registration_otp_attempt_count")
-  createdAt                   DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                   DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id                          String               @id @default(uuid()) @db.Uuid
+  email                       String               @unique @db.VarChar(320)
+  phone                       String?              @db.VarChar(30)
+  passwordHash                String               @map("password_hash") @db.VarChar(255)
+  fullName                    String               @map("full_name") @db.VarChar(255)
+  avatarUrl                   String?              @map("avatar_url") @db.VarChar(2048)
+  avatarPublicId              String?              @map("avatar_public_id") @db.VarChar(255)
+  role                        UserRole             @default(USER)
+  emailVerifiedAt             DateTime?            @map("email_verified_at") @db.Timestamptz(6)
+  registrationOtpHash         String?              @map("registration_otp_hash") @db.VarChar(64)
+  registrationOtpExpiresAt    DateTime?            @map("registration_otp_expires_at") @db.Timestamptz(6)
+  registrationOtpAttemptCount Int                  @default(0) @map("registration_otp_attempt_count")
+  createdAt                   DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                   DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
   sessions                    UserSession[]
   partners                    Partner[]
-  contracts                   Contract[]        @relation("ContractCreator")
-  versions                    ContractVersion[] @relation("ContractVersionCreator")
-  appendices                  Appendix[]        @relation("AppendixCreator")
+  contracts                   Contract[]           @relation("ContractCreator")
+  versions                    ContractVersion[]    @relation("ContractVersionCreator")
+  appendices                  Appendix[]           @relation("AppendixCreator")
   signerRows                  ContractSigner[]
   auditLogs                   AuditLog[]
+  publicVerifications         PublicVerification[] @relation("PublicVerificationCreator")
 
   @@map("users")
 }
@@ -168,18 +169,19 @@ model Contract {
 }
 
 model ContractVersion {
-  id              String       @id @default(uuid()) @db.Uuid
-  contractId      String       @map("contract_id") @db.Uuid
-  versionNumber   Int          @map("version_number")
-  fileUrl         String       @map("file_url") @db.VarChar(2048)
-  fileHash        String       @map("file_hash") @db.VarChar(66)
-  changeNote      String?      @map("change_note") @db.VarChar(1000)
-  createdBy       String       @map("created_by") @db.Uuid
-  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  contract        Contract     @relation("ContractVersions", fields: [contractId], references: [id], onDelete: Cascade)
-  creator         User         @relation("ContractVersionCreator", fields: [createdBy], references: [id], onDelete: Restrict)
-  signingContract Contract?    @relation("ContractSigningVersion")
-  anchorItems     AnchorItem[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  contractId         String              @map("contract_id") @db.Uuid
+  versionNumber      Int                 @map("version_number")
+  fileUrl            String              @map("file_url") @db.VarChar(2048)
+  fileHash           String              @map("file_hash") @db.VarChar(66)
+  changeNote         String?             @map("change_note") @db.VarChar(1000)
+  createdBy          String              @map("created_by") @db.Uuid
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract           Contract            @relation("ContractVersions", fields: [contractId], references: [id], onDelete: Cascade)
+  creator            User                @relation("ContractVersionCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  signingContract    Contract?           @relation("ContractSigningVersion")
+  anchorItems        AnchorItem[]
+  publicVerification PublicVerification?
 
   @@unique([contractId, versionNumber])
   @@index([contractId])
@@ -188,21 +190,22 @@ model ContractVersion {
 }
 
 model Appendix {
-  id            String           @id @default(uuid()) @db.Uuid
-  contractId    String           @map("contract_id") @db.Uuid
-  code          String           @db.VarChar(100)
-  title         String           @db.VarChar(500)
-  status        AppendixStatus   @default(DRAFT)
-  fileUrl       String           @map("file_url") @db.VarChar(2048)
-  fileHash      String           @map("file_hash") @db.VarChar(66)
-  effectiveDate DateTime?        @map("effective_date") @db.Date
-  createdBy     String           @map("created_by") @db.Uuid
-  createdAt     DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt     DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
-  contract      Contract         @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  creator       User             @relation("AppendixCreator", fields: [createdBy], references: [id], onDelete: Restrict)
-  signers       ContractSigner[]
-  anchorItems   AnchorItem[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  contractId         String              @map("contract_id") @db.Uuid
+  code               String              @db.VarChar(100)
+  title              String              @db.VarChar(500)
+  status             AppendixStatus      @default(DRAFT)
+  fileUrl            String              @map("file_url") @db.VarChar(2048)
+  fileHash           String              @map("file_hash") @db.VarChar(66)
+  effectiveDate      DateTime?           @map("effective_date") @db.Date
+  createdBy          String              @map("created_by") @db.Uuid
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contract           Contract            @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  creator            User                @relation("AppendixCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  signers            ContractSigner[]
+  anchorItems        AnchorItem[]
+  publicVerification PublicVerification?
 
   @@unique([contractId, code])
   @@index([contractId])
@@ -311,4 +314,20 @@ model AnchorItem {
   @@index([contractVersionId])
   @@index([appendixId])
   @@map("anchor_items")
+}
+
+model PublicVerification {
+  id                String           @id @default(uuid()) @db.Uuid
+  codeHash          String           @unique @map("code_hash") @db.VarChar(64)
+  contractVersionId String?          @unique @map("contract_version_id") @db.Uuid
+  appendixId        String?          @unique @map("appendix_id") @db.Uuid
+  createdBy         String           @map("created_by") @db.Uuid
+  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contractVersion   ContractVersion? @relation(fields: [contractVersionId], references: [id], onDelete: Cascade)
+  appendix          Appendix?        @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  creator           User             @relation("PublicVerificationCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+
+  @@index([createdBy])
+  @@map("public_verifications")
 }
