@@ -19,9 +19,9 @@ This file tracks completed work, review checkpoints, and the next implementation
 | 1     | NestJS foundation, configuration, Prisma schema/migration, global validation/errors, Swagger | Completed        |
 | 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed        |
 | 3     | Partners, contracts, contract versions, appendices                                           | Completed        |
-| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Ready for review |
-| 5     | Hardhat/Solidity, Merkle service, individual anchoring, verification                         | In progress      |
-| 6     | Fixed/adaptive batching, QR, AI, reminders, notifications, reports, audit/admin              | Pending          |
+| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Completed        |
+| 5     | Frozen version, Merkle proof, individual anchoring, verification, public QR                   | Completed        |
+| 6     | Integrity hardening, fixed/adaptive batching, AI, reminders, reports, audit/admin              | In progress      |
 | 7     | Integration/E2E tests, Docker, CI, deployment hardening                                      | Pending          |
 
 ## Stage 1 Checklist
@@ -192,9 +192,10 @@ This file tracks completed work, review checkpoints, and the next implementation
 - Dependency audit: 0 known vulnerabilities.
 - Contract and Appendix Stage 4 signing scenarios are preserved in the current Stage 5 Postman collection.
 
-## Next Review Gate
+## Stage 4 Review Gate
 
-Review public verification and frontend QR integration before starting AI extraction.
+Stage 4 was accepted and Stage 5 implementation continued with frozen signing versions, blockchain
+anchoring, verification, and public QR access.
 
 ## Stage 5 Foundation: Frozen Signing Version
 
@@ -396,3 +397,118 @@ Review public verification and frontend QR integration before starting AI extrac
 - Added the missing `PassportModule` wiring to `BlockchainModule` discovered by the runtime smoke test.
 - Unit tests: 16 suites, 82 tests passed.
 - Renamed the Postman artifact to `POSTMAN_STAGE_5.postman_collection.json` and updated it for registration OTP, multipart version/signature uploads, frozen-version anchoring, Appendix anchoring, authenticated verification, and public QR verification.
+
+## Current System Snapshot — 2026-09-14
+
+The backend currently supports a complete academic MVP flow:
+
+```text
+Registration and email OTP
+  -> authenticated session
+  -> Partner and Contract CRUD
+  -> upload and hash Contract Versions
+  -> select and freeze the signing version
+  -> registered/guest signing
+  -> individual blockchain anchoring
+  -> authenticated or public file verification
+  -> frontend QR publication and verification
+```
+
+### Implemented Capabilities
+
+- NestJS application foundation, strict validation, consistent HTTP errors, Swagger, and health API.
+- Neon PostgreSQL integration through Prisma with ten applied migrations.
+- Registration OTP delivery, login, refresh-token rotation, session revocation, profile, avatar, and admin role management.
+- Owned Partner, Contract, Contract Version, and Appendix workflows with pagination and state rules.
+- Server-side multipart upload and SHA-256 hashing for Contract Versions and Appendices.
+- Contract/Appendix signer management, guest invitations, guest OTP, scoped guest JWT, and registered-account signing.
+- Explicit frozen Contract Version selection before contract signing starts.
+- Directional Merkle proofs with local proof verification.
+- Individual anchoring for frozen Contract Versions and signed Appendices.
+- Database, proof, transaction receipt, event, and `ContractRegistry.getBatch()` cross-checks.
+- Authenticated and public uploaded-file verification.
+- Rotatable public verification codes and frontend QR integration.
+- Stage 5 Postman collection covering the main Stage 1-5 API flow.
+- Current automated baseline: strict typecheck passed; 16 test suites and 83 tests passed.
+
+### Known Integrity and Production Gaps
+
+These are tracked work, not completed functionality:
+
+- The system anchors the frozen source version. It does not yet generate, hash, store, and anchor an immutable final PDF containing all completed signatures.
+- Contract Version and Appendix files currently use Cloudinary `raw` delivery and public secure URLs. Private/authenticated document delivery is still pending.
+- Legacy Contract Version/Appendix rows created before migration `20260914010000_document_storage_hardening` can have a null `filePublicId`, so automatic storage cleanup applies only to newly uploaded files.
+- Signature evidence currently consists of an image URL and `signedAt`; consent, signer IP/user-agent, signed document hash, signature method, and a durable audit event are not yet captured.
+- Blockchain submission waits synchronously for a receipt and does not persist the transaction hash immediately after broadcast.
+- No background transaction monitor/reconciliation worker exists for `SUBMITTED` batches.
+- Anchor history does not yet persist `chainId`, registry address, on-chain batch ID, or required confirmation depth.
+- Only the `INDIVIDUAL` strategy is implemented; fixed and adaptive batching remain pending.
+- Reminder and AuditLog tables exist, but reminder delivery, notifications, audit services, and related APIs are not implemented.
+- Contract/Appendix lifecycle operations for active, expiry, cancellation, archival, decline, and signing order are incomplete.
+- Password recovery, OTP resend, global rate limiting, private file delivery, malware scanning, and retention/cleanup policies are incomplete.
+- The health endpoint checks only the API process, not PostgreSQL, blockchain RPC, email, or storage readiness.
+- Integration/E2E coverage, Docker, CI/CD, observability, backup/restore, and deployment runbooks remain pending.
+
+## Stage 6 Roadmap — Planned Order
+
+### 6.1 Document Integrity and Storage Hardening
+
+- [x] Split Cloudinary upload policies for avatars, signatures, and raw documents.
+- [ ] Store documents privately or through authorized/signed delivery instead of exposing permanent public URLs.
+- [x] Convert Appendix create/update to multipart upload and server-side hashing.
+- [x] Add cleanup/compensation for failed Contract Version, Appendix, and signature writes; remove replaced/deleted Appendix raw files when a `filePublicId` is available.
+- [ ] Extend storage compensation to failed avatar writes and define a retry/reconciliation policy for best-effort Cloudinary deletion failures.
+- [ ] Define a canonical final signed artifact and generate a final signed PDF after all required signers complete.
+- [ ] Persist and anchor the final signed artifact hash while preserving the frozen source version hash.
+- [ ] Record signer evidence: document hash, authorization method, consent timestamp, IP/user-agent, and immutable audit metadata.
+
+### 6.2 Reliable Blockchain Operations
+
+- [ ] Persist `txHash` immediately after transaction broadcast.
+- [ ] Add chain/network metadata and confirmation-depth fields to `AnchorBatch`.
+- [ ] Add a transaction monitor that reconciles `SUBMITTED` batches and handles RPC timeouts/reorgs safely.
+- [ ] Add idempotent retry and wallet nonce coordination.
+- [ ] Add explorer URL metadata without making the frontend depend directly on blockchain RPC.
+- [ ] Implement Fixed Batch behind an anchoring-strategy interface.
+- [ ] Implement Adaptive Batch only after Fixed Batch metrics and behavior are stable.
+
+### 6.3 Product Completion
+
+- [ ] Implement contract/Appendix lifecycle transitions, signer decline, required/optional signers, and signing order if required by product scope.
+- [ ] Implement reminders, notification delivery, retry tracking, and scheduled expiry processing.
+- [ ] Integrate Gemini through a dedicated provider and validate extracted structured JSON before saving it to `contracts.extracted_data`.
+- [ ] Implement reports, audit-log queries, and operational admin endpoints.
+- [ ] Add forgot/reset password and registration OTP resend flows.
+
+### 6.4 Production Hardening
+
+- [ ] Add rate limiting for authentication, OTP, upload, anchor, and public verification routes.
+- [ ] Add readiness checks, structured logging, metrics, alerting, and sensitive-data redaction.
+- [ ] Add integration and E2E tests across API, Neon, storage, email, and blockchain.
+- [ ] Add Docker images, CI quality gates, automated migration deployment, secret management, and backup/restore documentation.
+- [ ] Run dependency, API security, smart-contract security, and load/gas reviews before a public deployment.
+
+## Current Review Gate
+
+Continue **Stage 6.1 Document Integrity and Storage Hardening** before AI extraction or batching.
+The Cloudinary policy split and Appendix server-side upload/hash slice is complete. The next slice should define the canonical final signed artifact and its signer evidence before implementing final-file anchoring.
+
+## Stage 6.1 Slice 1 — Cloudinary and Appendix Upload Hardening
+
+- [x] Upload avatars as transformed images, signatures as untransformed images, and Contract Version/Appendix bytes as Cloudinary `raw` resources.
+- [x] Persist Cloudinary `public_id` for new Contract Versions and Appendices so raw resources can be deleted by the correct resource type.
+- [x] Accept Appendix create and update as `multipart/form-data`; the client no longer supplies trusted `fileUrl` or `fileHash` values.
+- [x] Validate PDF/PNG/JPEG bytes and the 20 MiB request limit, then compute canonical SHA-256 on the server before persistence.
+- [x] Support metadata-only Appendix updates and atomic replacement of file URL/hash/public ID when a new file is supplied.
+- [x] Add best-effort compensation for failed database writes and cleanup of replaced/deleted Appendix resources and failed signature uploads.
+- [x] Align Contract Version and Appendix frontend forms/API adapters with multipart upload.
+- [x] Update the Stage 5 Postman collection Appendix-create request to use form-data.
+
+### Validation — 2026-09-14
+
+- Prisma schema validation and client generation passed with Prisma 7.10.0.
+- Migration `20260914010000_document_storage_hardening` was applied successfully to Neon; all 10 migrations are current.
+- Backend typecheck and production build passed.
+- Backend unit tests: 16 suites, 83 tests passed.
+- Frontend lint, typecheck, production build, and unit tests passed; 48 files and 147 tests passed.
+- Manual Cloudinary upload/download/replacement/delete acceptance remains open and requires configured provider credentials.

@@ -8,6 +8,8 @@ import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { AppendixStatus } from '../../generated/prisma/enums.js';
 import { ContractsService } from '../contracts/contracts.service.js';
+import { HashingService } from '../hashing/hashing.service.js';
+import { CloudinaryService } from '../users/cloudinary.service.js';
 import {
   AppendixResponseDto,
   PaginatedAppendicesResponseDto,
@@ -24,6 +26,7 @@ const appendixSelect = {
   status: true,
   fileUrl: true,
   fileHash: true,
+  filePublicId: true,
   effectiveDate: true,
   createdBy: true,
   createdAt: true,
@@ -35,14 +38,21 @@ export class AppendicesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly contractsService: ContractsService,
+    private readonly hashingService: HashingService,
+    private readonly cloudinaryService: CloudinaryService,
   ) {}
 
   async create(
     contractId: string,
     createdBy: string,
+    file: Express.Multer.File,
     dto: CreateAppendixDto,
   ): Promise<AppendixResponseDto> {
     await this.contractsService.assertOwnedDraft(contractId, createdBy);
+    this.hashingService.assertSupportedDocument(file.buffer);
+    const fileHash = this.hashingService.hashBuffer(file.buffer);
+    const uploaded = await this.cloudinaryService.uploadAppendix(file);
+
     try {
       const appendix = await this.prisma.appendix.create({
         data: {
@@ -50,8 +60,9 @@ export class AppendicesService {
           createdBy,
           code: dto.code.trim().toUpperCase(),
           title: dto.title.trim(),
-          fileUrl: dto.fileUrl.trim(),
-          fileHash: dto.fileHash.trim().toLowerCase(),
+          fileUrl: uploaded.secure_url,
+          fileHash,
+          filePublicId: uploaded.public_id,
           ...(dto.effectiveDate
             ? { effectiveDate: new Date(`${dto.effectiveDate}T00:00:00.000Z`) }
             : {}),
@@ -60,6 +71,7 @@ export class AppendicesService {
       });
       return AppendixResponseDto.fromRecord(appendix);
     } catch (error) {
+      await this.deleteUploadedDocument(uploaded.public_id);
       this.rethrowAppendixCodeConflict(error);
     }
   }
@@ -111,8 +123,9 @@ export class AppendicesService {
     id: string,
     createdBy: string,
     dto: UpdateAppendixDto,
+    file?: Express.Multer.File,
   ): Promise<AppendixResponseDto> {
-    if (Object.keys(dto).length === 0) {
+    if (Object.keys(dto).length === 0 && !file) {
       throw new BadRequestException({
         message: 'At least one appendix field must be provided.',
         code: 'NO_APPENDIX_CHANGES',
@@ -127,14 +140,25 @@ export class AppendicesService {
     }
     await this.contractsService.assertOwnedDraft(existing.contractId, createdBy);
 
+    let uploaded: Awaited<ReturnType<CloudinaryService['uploadAppendix']>> | null = null;
+    if (file) {
+      this.hashingService.assertSupportedDocument(file.buffer);
+      uploaded = await this.cloudinaryService.uploadAppendix(file);
+    }
+
     try {
       const appendix = await this.prisma.appendix.update({
         where: { id },
         data: {
           ...(dto.code !== undefined ? { code: dto.code.trim().toUpperCase() } : {}),
           ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-          ...(dto.fileUrl !== undefined ? { fileUrl: dto.fileUrl.trim() } : {}),
-          ...(dto.fileHash !== undefined ? { fileHash: dto.fileHash.trim().toLowerCase() } : {}),
+          ...(uploaded && file
+            ? {
+                fileUrl: uploaded.secure_url,
+                fileHash: this.hashingService.hashBuffer(file.buffer),
+                filePublicId: uploaded.public_id,
+              }
+            : {}),
           ...(dto.effectiveDate !== undefined
             ? {
                 effectiveDate: dto.effectiveDate
@@ -145,8 +169,12 @@ export class AppendicesService {
         },
         select: appendixSelect,
       });
+      if (uploaded && existing.filePublicId) {
+        await this.deleteUploadedDocument(existing.filePublicId);
+      }
       return AppendixResponseDto.fromRecord(appendix);
     } catch (error) {
+      if (uploaded) await this.deleteUploadedDocument(uploaded.public_id);
       this.rethrowAppendixCodeConflict(error);
     }
   }
@@ -161,6 +189,7 @@ export class AppendicesService {
     }
     await this.contractsService.assertOwnedDraft(existing.contractId, createdBy);
     await this.prisma.appendix.delete({ where: { id } });
+    if (existing.filePublicId) await this.deleteUploadedDocument(existing.filePublicId);
   }
 
   private async findOwnedRecord(id: string, createdBy: string) {
@@ -185,5 +214,13 @@ export class AppendicesService {
       });
     }
     throw error;
+  }
+
+  private async deleteUploadedDocument(publicId: string): Promise<void> {
+    try {
+      await this.cloudinaryService.deleteDocument(publicId);
+    } catch {
+      // Storage cleanup is best-effort and must not hide the primary database result.
+    }
   }
 }

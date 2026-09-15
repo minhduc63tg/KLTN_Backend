@@ -40,7 +40,9 @@ The command never resets the password of an existing account; it only promotes t
 
 All Partner, Contract, Contract Version, and Appendix endpoints require `Authorization: Bearer <access-token>`. Business records are scoped to the authenticated owner; an `ADMIN` account does not automatically gain access to another user's contracts.
 
-Contract versions are created with `POST /api/v1/contracts/:id/versions`; the server assigns the next positive version number. Appendices are created with `POST /api/v1/contracts/:contractId/appendices` and keep their file URL/hash directly—there is no appendix version table.
+Contract versions are created with `POST /api/v1/contracts/:id/versions`; the server assigns the next positive version number. Appendices are created with `POST /api/v1/contracts/:contractId/appendices`; both endpoints accept `multipart/form-data` field `file`, upload the bytes to Cloudinary, and compute the canonical file hash on the server. Appendices keep their file metadata directly—there is no appendix version table.
+
+Contract Version and Appendix documents accept PDF, PNG, or JPEG files up to 20 MiB. They are stored as Cloudinary `raw` resources; avatar and signature images use separate image policies. Configure `CLOUD_NAME`, `CLOUD_API_KEY`, and `CLOUD_API_SECRET` before testing uploads.
 
 File hashes must use this canonical form:
 

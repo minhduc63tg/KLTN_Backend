@@ -887,10 +887,19 @@
               "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
             },
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [],
             "body": {
-              "mode": "raw",
-              "raw": "{\n  \"code\": \"PL-{{runSuffix}}\",\n  \"title\": \"Stage 5 Postman appendix\",\n  \"fileUrl\": \"https://files.example.com/appendices/stage5-appendix.pdf\",\n  \"fileHash\": \"{{fileHash}}\"\n}"
+              "mode": "formdata",
+              "formdata": [
+                { "key": "code", "value": "PL-{{runSuffix}}", "type": "text" },
+                { "key": "title", "value": "Stage 5 Postman appendix", "type": "text" },
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": [],
+                  "description": "Select the appendix PDF/PNG/JPEG. The backend uploads and hashes these bytes."
+                }
+              ]
             },
             "url": "{{baseUrl}}/contracts/{{appendixContractId}}/appendices"
           }

@@ -1,592 +1,283 @@
-# TIẾN ĐỘ BLOCKCHAIN – HỆ THỐNG QUẢN LÝ HỢP ĐỒNG ĐIỆN TỬ
+# TIẾN ĐỘ BLOCKCHAIN — HỆ THỐNG QUẢN LÝ HỢP ĐỒNG ĐIỆN TỬ
 
-## 1. Mục tiêu Blockchain
+> Cập nhật: 2026-09-14. Tài liệu này mô tả đúng trạng thái hiện tại của cả
+> `KLTN_25_Backend` và `KLTN-Blockchain`.
 
-Luồng chính hiện tại:
+## 1. Mục tiêu và ranh giới
 
-PDF / file hợp đồng
-→ SHA-256 Hash
-→ Leaf Hash
-→ Gom nhiều hash thành Batch
-→ Merkle Tree
-→ Merkle Root
-→ Ghi Merkle Root lên Blockchain
-
-Blockchain chỉ lưu thông tin xác thực tối thiểu, không lưu file PDF.
-
----
-
-## 2. Công nghệ đã chuẩn bị
-
-- Solidity
-- Hardhat 3
-- Ethers.js
-- NestJS
-- Prisma
-- PostgreSQL
-- SHA-256
-- Merkle Tree
-- Hardhat local blockchain
-
----
-
-## 3. Smart Contract
-
-File:
-
-`Blockchain/contracts/ContractRegistry.sol`
-
-Smart Contract hiện tại:
-
-- `Batch`
-  - `merkleRoot`
-  - `timestamp`
-  - `executor`
-
-- `batchCount`
-  - Đếm số batch đã anchor.
-
-- `batches`
-  - Lưu thông tin từng batch.
-
-Các hàm:
-
-### `anchorBatch(bytes32 merkleRoot)`
-
-Ghi Merkle Root lên Blockchain.
-
-Đồng thời lưu:
-- timestamp
-- executor
-
-### `getBatch(uint256 batchId)`
-
-Lấy thông tin một batch.
-
-### `getBatchCount()`
-
-Lấy tổng số batch.
-
-Event:
-
-`BatchAnchored`
-
-Dùng để ghi nhận sự kiện khi Merkle Root được anchor.
-
----
-
-## 4. HashingService
-
-Backend đã có:
-
-`src/.../HashingService`
-
-Chức năng:
-
-### `hashBuffer(buffer)`
-
-Tạo SHA-256 hash từ nội dung file.
-
-Kết quả có dạng:
-
-`0x + 64 ký tự hex`
-
-Ví dụ:
-
-`0xabcdef...`
-
-### `assertSupportedDocument(buffer)`
-
-Kiểm tra file có phải:
-- PDF
-- PNG
-- JPEG
-
-hay không.
-
-Phần này hiện giữ nguyên.
-
----
-
-## 5. MerkleService
-
-File:
-
-`src/blockchain/merkle/merkle.service.ts`
-
-Chức năng hiện tại:
-
-### `buildMerkleRoot(hashes)`
-
-Nhận danh sách leaf hash.
-
-Ví dụ:
+Blockchain chỉ dùng để chứng minh tính toàn vẹn của tài liệu:
 
 ```text
-Hash A
-Hash B
-Hash C
-Hash D
+File bytes
+  -> SHA-256 hash
+  -> Merkle leaf
+  -> Merkle root
+  -> ContractRegistry.anchorBatch(root)
+  -> transaction/event trên blockchain
 ```
 
-Tạo cây:
+Không lưu PDF, ảnh chữ ký, email, OTP hoặc dữ liệu cá nhân lên blockchain.
+PostgreSQL lưu quan hệ giữa tài liệu, Merkle proof và transaction để backend có
+thể kiểm tra lại toàn bộ chuỗi bằng chứng.
+
+## 2. Trạng thái tổng quan
+
+| Hạng mục                                      | Trạng thái         |
+| --------------------------------------------- | ------------------ |
+| Hardhat 3 project và Solidity contract        | Hoàn thành mức MVP |
+| Deploy script local                           | Hoàn thành         |
+| NestJS kết nối ethers và ContractRegistry     | Hoàn thành         |
+| SHA-256 document hashing                      | Hoàn thành         |
+| Directional Merkle proof                      | Hoàn thành         |
+| Individual Contract Version anchoring         | Hoàn thành         |
+| Individual Appendix anchoring                 | Hoàn thành         |
+| Stored/uploaded-file verification             | Hoàn thành         |
+| Public verification code và QR                | Hoàn thành         |
+| Transaction monitor/reconciliation            | Chưa làm           |
+| Fixed Batch                                   | Chưa làm           |
+| Adaptive Batch                                | Chưa làm           |
+| Polygon Amoy deployment                       | Chưa làm           |
+| Smart-contract access control/security review | Chưa làm           |
+| Production deployment/monitoring              | Chưa làm           |
+
+## 3. Smart contract hiện tại
+
+Repo: `../KLTN-Blockchain`
+
+File chính: `contracts/ContractRegistry.sol`.
+
+Contract hiện có:
+
+- `Batch { merkleRoot, timestamp, executor }`.
+- Bộ đếm `batchCount`.
+- Mapping `batchId -> Batch`.
+- `anchorBatch(bytes32 merkleRoot)` để ghi root khác zero.
+- `getBatch(uint256 batchId)` để đọc dữ liệu đã anchor.
+- `getBatchCount()` để đọc tổng số batch.
+- Event `BatchAnchored(batchId, merkleRoot, timestamp, executor)`.
+
+Backend đang dùng đúng ba phần ABI trên để gửi transaction, parse event và đối
+chiếu dữ liệu từ `getBatch()`.
+
+### Giới hạn smart contract hiện tại
+
+- `anchorBatch()` đang mở cho mọi địa chỉ; chưa có owner/role dành riêng cho backend anchor wallet.
+- Chưa có quyết định và kiểm thử rõ ràng về duplicate Merkle root.
+- Test mới có hai happy-path cơ bản.
+- `npm test` trong repo blockchain vẫn là script placeholder luôn trả lỗi.
+- Ignition module vẫn là mẫu `Counter` và không khớp `ContractRegistry`.
+- Hardhat config có local simulated networks và Sepolia, chưa có Polygon Amoy.
+- Chưa có `.env.example`, README vận hành, deployment manifest hoặc registry address theo network.
+- Chưa có quy trình export ABI/address có version sang backend.
+
+## 4. Backend blockchain đã hoàn thành
+
+### Hashing
+
+- Kiểm tra magic bytes cho PDF, PNG và JPEG.
+- Giới hạn multipart document 20 MiB.
+- Tạo SHA-256 canonical dạng `0x` + 64 ký tự hex thường.
+
+### Merkle proof
+
+- Giữ thuật toán SHA-256 hex-concatenation v1.
+- Proof lưu từng bước `{ hash, position: "left" | "right" }`.
+- Propagate proof qua mọi tầng của cây.
+- Duplicate node cuối khi một tầng có số node lẻ.
+- Có `verifyProof()` và test cho cây 1/3/4/5 leaf, dữ liệu sai và vector tương thích v1.
+- Migration `20260912020000_directional_merkle_proofs` đã chuyển proof cũ đủ điều kiện.
+
+### Đóng băng version ký
+
+- Owner phải chọn `versionId` khi bắt đầu ký Contract.
+- Backend xác minh version thuộc đúng Contract và owner.
+- `contracts.signing_version_id` được ghi atomically khi chuyển sang `PENDING_SIGNATURE`.
+- Không thể thay version sau khi mở ký.
+- Chỉ frozen version được phép anchor/xác thực như tài liệu ký của Contract.
+
+### Individual anchoring
+
+- `POST /api/v1/blockchain/anchor` nhận `contractId`, không nhận hash/version từ client.
+- Backend lấy hash từ frozen `ContractVersion` trong PostgreSQL.
+- `POST /api/v1/blockchain/anchor/appendix` nhận `appendixId` và lấy hash từ PostgreSQL.
+- Chỉ tài liệu đã ký hoặc ở lifecycle hợp lệ mới được anchor.
+- Có kiểm tra ownership và ngăn pending/submitted/confirmed anchor trùng.
+- Tạo `AnchorBatch`, `AnchorItem`, root và proof trong serializable transaction.
+- Lưu trạng thái `PENDING -> SUBMITTED -> CONFIRMED/FAILED`, tx hash, block và gas.
+
+### Verification
+
+Contract Version:
+
+- `GET /api/v1/blockchain/verify/contract-version/:id`.
+- `POST /api/v1/blockchain/verify/contract-version/:id/file`.
+
+Appendix:
+
+- `GET /api/v1/blockchain/verify/appendix/:id`.
+- `POST /api/v1/blockchain/verify/appendix/:id/file`.
+
+Mỗi kết quả tách riêng các kiểm tra:
+
+- Uploaded bytes khớp hash tài liệu.
+- Database document hash khớp AnchorItem leaf.
+- Directional Merkle proof hợp lệ.
+- Transaction receipt đã confirmed.
+- Event root và `ContractRegistry.getBatch()` khớp database root.
+
+Integrity mismatch trả `verified: false`; RPC unavailable được báo là lỗi dịch vụ,
+không kết luận nhầm tài liệu giả.
+
+### Public verification và QR
+
+- Owner có thể issue/rotate verification code cho frozen Contract Version hoặc Appendix đã anchor.
+- Chỉ hash SHA-256 của opaque code được lưu trong PostgreSQL.
+- `GET /api/v1/public/verification/:code` kiểm tra công khai không cần đăng nhập.
+- `POST /api/v1/public/verification/:code/file` hash file upload và kiểm tra công khai.
+- Response không lộ internal UUID, signer, account hoặc file URL.
+- Frontend đã có `/verify/:code`, sinh QR cục bộ và giao diện năm integrity checks.
+
+## 5. Database blockchain hiện tại
+
+`AnchorBatch` lưu:
+
+- Merkle root, transaction hash, strategy và status.
+- Item count, gas used, block number và error message.
+- Created/submitted/confirmed timestamps.
+
+`AnchorItem` lưu:
+
+- Đúng một target: `contractVersionId` hoặc `appendixId`.
+- Leaf hash, directional Merkle proof và vị trí leaf.
+
+`PublicVerification` lưu:
+
+- Hash của verification code.
+- Đúng một target Contract Version hoặc Appendix.
+- Người phát hành và thời gian tạo/cập nhật.
+
+## 6. Kiểm chứng hiện tại
+
+Backend tại mốc 2026-09-14:
+
+- Prisma schema/client và mười migrations đã được ghi nhận là current trên Neon.
+- Strict TypeScript typecheck: đạt.
+- Unit test: 16 suites, 83 tests đạt.
+- Runtime smoke trước đó đã xác nhận API startup, PostgreSQL connection, QR routes và health endpoint.
+- `POSTMAN_STAGE_5.postman_collection.json` bao phủ luồng signing, anchor và verification chính.
+
+Repo blockchain hiện có test source cho hai happy-path, nhưng package script và bộ test
+chưa đủ để được xem là quality gate production.
+
+## 7. Vấn đề cần giải quyết trước production
+
+### 7.1 Canonical final signed artifact
+
+Hiện blockchain anchor hash của frozen source version. Ảnh chữ ký và `signedAt` được
+lưu riêng; chưa có một PDF cuối cùng chứa toàn bộ chữ ký. Vì vậy hệ thống chưa chứng
+minh toàn vẹn trọn vẹn của “bản cuối mà mọi bên đã ký”.
+
+Cần:
+
+1. Sinh final signed PDF sau khi mọi required signer hoàn thành.
+2. Gắn signer identity/role/time và audit evidence theo một format ổn định.
+3. Lưu file bất biến, hash server-side và lưu final hash.
+4. Anchor final hash; không dùng lại source hash để đại diện cho final file.
+
+### 7.2 Durable transaction lifecycle
+
+Luồng hiện tại đợi `tx.wait()` rồi mới lưu tx hash. Nếu RPC ngắt sau broadcast, chain có
+thể đã nhận transaction nhưng database không có tx hash để đối soát.
+
+Cần chuyển thành:
 
 ```text
-          Root
-         /    \
-       HAB    HCD
-      /  \    /  \
-     A    B  C    D
+Reserve batch
+  -> broadcast
+  -> persist txHash + SUBMITTED immediately
+  -> background receipt/finality monitor
+  -> CONFIRMED or FAILED
 ```
 
-Nếu số lượng hash là số lẻ thì hash cuối được dùng lại để ghép.
+Monitor phải xử lý timeout, restart, replacement transaction, reorg, idempotent retry
+và nonce coordination cho backend wallet.
 
-Hàm hiện tại trả:
+### 7.3 Historical network identity
 
-- `merkleRoot`
-- `items`
-  - `leafHash`
-  - `position`
-  - `merkleProof`
+Mỗi AnchorBatch cần lưu thêm:
 
-### Lưu ý cho bước sau
+- `chainId` và network name.
+- `contractAddress` và contract deployment/version.
+- On-chain `batchId`.
+- Required confirmation depth.
 
-Proof hiện tại mới lưu hash của node sibling, chưa lưu rõ sibling nằm bên `left` hay `right`.
+Nếu đổi network hoặc redeploy ContractRegistry, bản ghi cũ vẫn phải xác thực bằng đúng
+deployment lịch sử thay vì contract address hiện tại trong `.env`.
 
-Ví dụ hiện tại:
+## 8. Roadmap KLTN-Blockchain
 
-```json
-[
-  "hash1",
-  "hash2"
-]
-```
+### B1 — Làm sạch và kiểm thử repo
 
-Bước Verify sau này nên sửa thành dạng:
+- [ ] Sửa `npm test` để chạy Hardhat tests.
+- [ ] Thay Ignition `Counter` module bằng `ContractRegistry` module.
+- [ ] Thêm README, `.env.example`, compile/typecheck/test/deploy scripts.
+- [ ] Test zero root, invalid batch, event fields, timestamp, batch count và nhiều account.
 
-```json
-[
-  {
-    "hash": "hash1",
-    "position": "right"
-  },
-  {
-    "hash": "hash2",
-    "position": "left"
-  }
-]
-```
+### B2 — Quyền ghi và idempotency
 
-Để có thể xác thực Merkle Proof chính xác.
+- [ ] Quyết định registry công khai hay chỉ backend wallet được anchor.
+- [ ] Nếu là hệ thống-managed registry, dùng `Ownable2Step` hoặc `AccessControl` với `ANCHORER_ROLE`.
+- [ ] Thêm test unauthorized access và chuyển quyền an toàn.
+- [ ] Quyết định duplicate-root policy; ưu tiên chống gửi lại do retry nhưng vẫn cho phép versioned deployments.
 
----
+### B3 — Polygon Amoy
 
-## 6. Database – AnchorBatch
+- [ ] Thêm Amoy network config bằng config variables, không commit private key.
+- [ ] Deploy production optimizer profile.
+- [ ] Verify source trên explorer.
+- [ ] Lưu deployment manifest gồm chain ID, address, deploy tx, block, compiler, optimizer và git commit.
+- [ ] Export ABI/address manifest sang backend thay cho ABI viết tay không version.
+- [ ] Chạy smoke anchor/getBatch/event từ backend với test wallet có test token.
 
-Prisma model:
+### B4 — Security và gas review
 
-```prisma
-model AnchorBatch {
-  id           String            @id @default(uuid()) @db.Uuid
-  merkleRoot   String?           @map("merkle_root") @db.VarChar(66)
-  txHash       String?           @unique @map("tx_hash") @db.VarChar(66)
-  strategy     AnchoringStrategy
-  status       AnchorStatus      @default(PENDING)
-  itemCount    Int               @default(0) @map("item_count")
-  gasUsed      BigInt?           @map("gas_used")
-  blockNumber  BigInt?           @map("block_number")
-  errorMessage String?           @map("error_message") @db.Text
-  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  submittedAt  DateTime?         @map("submitted_at") @db.Timestamptz(6)
-  confirmedAt  DateTime?         @map("confirmed_at") @db.Timestamptz(6)
-  items        AnchorItem[]
+- [ ] Chạy static analysis và review access control, event/storage consistency, revert cases.
+- [ ] Thêm fuzz/property tests cho invariant batch count và dữ liệu batch bất biến.
+- [ ] Benchmark gas cho individual, fixed batch và adaptive batch roots.
+- [ ] Đưa compile, test, typecheck và security checks vào CI.
 
-  @@index([strategy])
-  @@index([status])
-  @@map("anchor_batches")
-}
-```
+## 9. Roadmap backend blockchain
 
-Enum:
+Thứ tự dự kiến:
 
-```prisma
-enum AnchoringStrategy {
-  INDIVIDUAL
-  FIXED_BATCH
-  ADAPTIVE_BATCH
-}
+1. [Hoàn thành 2026-09-14] Tách Cloudinary raw/image đúng loại, lưu `filePublicId`, và chuyển Appendix sang multipart upload/hash server-side.
+2. Thiết kế final signed artifact và final hash.
+3. Tách broadcast khỏi confirmation; thêm monitor/reconciliation và network metadata.
+4. Hoàn thiện/deploy ContractRegistry lên Polygon Amoy.
+5. Implement Fixed Batch qua strategy interface.
+6. Thu thập queue latency, gas, throughput và failure metrics.
+7. Implement Adaptive Batch sau khi Fixed Batch ổn định.
+8. Thêm rate limiting, caching và observability cho anchor/public verification.
 
-enum AnchorStatus {
-  PENDING
-  SUBMITTED
-  CONFIRMED
-  FAILED
-}
-```
+Fixed/Adaptive Batch chủ yếu thuộc backend. Smart contract chỉ nhận một Merkle root và
+không cần biết root chứa một hay nhiều tài liệu.
 
-Ý nghĩa:
+## 10. Review gate tiếp theo
 
-### `PENDING`
+Không bắt đầu Adaptive Batch hoặc AI trước khi hoàn thành:
 
-Batch được tạo trong DB nhưng chưa gửi Blockchain.
+1. [x] Cloudinary/document storage tách đúng loại file.
+2. [x] Appendix upload/hash server-side.
+3. [ ] Thiết kế canonical final signed artifact.
+4. [ ] Durable transaction submission và reconciliation.
+5. [ ] Hardhat repo cleanup, test hardening và access-control decision.
 
-### `SUBMITTED`
+## 11. Storage hardening đã hoàn thành — 2026-09-14
 
-Backend đã gửi transaction lên Blockchain.
-
-### `CONFIRMED`
-
-Transaction đã được Blockchain xác nhận.
-
-### `FAILED`
-
-Giao dịch Blockchain thất bại.
-
----
-
-## 7. Database – AnchorItem
-
-```prisma
-model AnchorItem {
-  id                String           @id @default(uuid()) @db.Uuid
-  batchId           String           @map("batch_id") @db.Uuid
-  contractVersionId String?          @map("contract_version_id") @db.Uuid
-  appendixId        String?          @map("appendix_id") @db.Uuid
-  leafHash          String           @map("leaf_hash") @db.VarChar(66)
-  merkleProof       Json             @map("merkle_proof") @db.JsonB
-  position          Int
-
-  batch             AnchorBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  contractVersion   ContractVersion? @relation(fields: [contractVersionId], references: [id], onDelete: Restrict)
-  appendix          Appendix?        @relation(fields: [appendixId], references: [id], onDelete: Restrict)
-
-  @@index([batchId])
-  @@index([contractVersionId])
-  @@index([appendixId])
-  @@map("anchor_items")
-}
-```
-
-Database có constraint:
-
-`anchor_items_exactly_one_target_check`
-
-Nghĩa là một AnchorItem phải thuộc đúng một đối tượng:
-
-- ContractVersion
-
-hoặc
-
-- Appendix
-
-Không được để cả hai cùng null.
-
----
-
-## 8. AnchoringService
-
-File:
-
-`src/blockchain/anchoring/anchoring.service.ts`
-
-Chức năng:
-
-### `createBatch(items)`
-
-Luồng:
-
-```text
-Nhận các leafHash
-        ↓
-MerkleService
-        ↓
-Tạo Merkle Root + Proof
-        ↓
-Tạo AnchorBatch trong DB
-        ↓
-Tạo AnchorItem trong DB
-        ↓
-BlockchainService
-        ↓
-Gọi Smart Contract
-        ↓
-Cập nhật AnchorBatch
-```
-
-Status flow:
-
-```text
-PENDING
-   ↓
-SUBMITTED
-   ↓
-CONFIRMED
-```
-
-Nếu Blockchain lỗi:
-
-```text
-PENDING
-   ↓
-SUBMITTED
-   ↓
-FAILED
-```
-
-Khi thành công, DB lưu:
-
-- `merkleRoot`
-- `txHash`
-- `blockNumber`
-- `gasUsed`
-- `submittedAt`
-- `confirmedAt`
-
----
-
-## 9. BlockchainService
-
-File:
-
-`src/blockchain/blockchain.service.ts`
-
-Dùng:
-
-- `ConfigService`
-- `ethers.JsonRpcProvider`
-- `ethers.Wallet`
-- `ethers.Contract`
-
-Không dùng trực tiếp `process.env`.
-
-Lấy config:
-
-```env
-BLOCKCHAIN_RPC_URL=http://127.0.0.1:8545
-BLOCKCHAIN_PRIVATE_KEY=...
-CONTRACT_REGISTRY_ADDRESS=...
-```
-
-### `anchorBatch(merkleRoot)`
-
-Backend:
-
-```text
-Merkle Root
-    ↓
-ethers.Contract
-    ↓
-ContractRegistry.anchorBatch()
-    ↓
-Blockchain transaction
-    ↓
-wait()
-    ↓
-txHash
-blockNumber
-gasUsed
-```
-
----
-
-## 10. BlockchainModule
-
-Hiện tại đang gom các service Blockchain vào một module:
-
-```text
-BlockchainModule
-│
-├── BlockchainService
-├── MerkleService
-└── AnchoringService
-```
-
-`BlockchainModule` cũng import `DatabaseModule` để sử dụng `PrismaService`.
-
-Các service được export để module khác có thể sử dụng khi cần.
-
----
-
-## 11. API test hiện tại
-
-Đã tạo endpoint:
-
-```text
-POST /api/v1/blockchain/anchor
-```
-
-Body:
-
-```json
-{
-  "items": [
-    {
-      "leafHash": "0x..."
-    }
-  ]
-}
-```
-
-Tuy nhiên với database hiện tại, mỗi item phải có:
-
-`contractVersionId`
-
-hoặc:
-
-`appendixId`
-
-vì database có constraint `anchor_items_exactly_one_target_check`.
-
-Test bằng dữ liệu thật cần truyền UUID tương ứng.
-
----
-
-## 12. Những lỗi đã gặp và đã xử lý
-
-### Lỗi 1 – Cannot POST
-
-```text
-Cannot POST /api/v1/blockchain/anchor
-```
-
-Nguyên nhân:
-
-`BlockchainController` chưa được đăng ký trong `BlockchainModule`.
-
-Đã xử lý bằng:
-
-```ts
-controllers: [
-  BlockchainController,
-]
-```
-
----
-
-### Lỗi 2 – anchor_items_exactly_one_target_check
-
-Nguyên nhân:
-
-Test request không truyền:
-
-- `contractVersionId`
-- hoặc `appendixId`
-
-Database từ chối vì AnchorItem không xác định được đối tượng mà hash thuộc về.
-
----
-
-### Lỗi 3 – BigInt serialize
-
-```text
-TypeError: Do not know how to serialize a BigInt
-```
-
-Nguyên nhân:
-
-Prisma trả:
-
-```text
-gasUsed: bigint
-blockNumber: bigint
-```
-
-Express/NestJS không JSON serialize BigInt trực tiếp.
-
-Đã xử lý bằng cách chuyển sang string khi trả response:
-
-```ts
-return {
-  ...confirmedBatch,
-  gasUsed: confirmedBatch.gasUsed?.toString(),
-  blockNumber: confirmedBatch.blockNumber?.toString(),
-};
-```
-
-Quan trọng:
-
-Database và Blockchain transaction vẫn thành công. Lỗi chỉ xảy ra khi API trả JSON.
-
----
-
-# TIẾN ĐỘ HIỆN TẠI
-
-## Đã hoàn thành
-
-- [x] Hardhat project
-- [x] Solidity ContractRegistry
-- [x] Deploy Smart Contract
-- [x] HashingService
-- [x] MerkleService cơ bản
-- [x] AnchorBatch schema
-- [x] AnchorItem schema
-- [x] AnchoringService
-- [x] BlockchainService
-- [x] ConfigService cho Blockchain config
-- [x] Kết nối NestJS → Ethers.js
-- [x] Kết nối Ethers.js → Smart Contract
-- [x] Ghi Merkle Root lên Blockchain
-- [x] Lưu transaction info vào PostgreSQL
-- [x] API test anchor chạy thành công
-
-## Chưa làm
-
-- [ ] Verify Merkle Proof
-- [ ] Verify hợp đồng từ file upload
-- [ ] Đọc Merkle Root từ Blockchain để đối chiếu
-- [ ] Kết nối trực tiếp với ContractVersion
-- [ ] Tự động lấy file hash từ HashingService
-- [ ] Quy trình anchor khi tạo version hợp đồng
-- [ ] Adaptive Batch
-- [ ] Cơ chế batch theo điều kiện thời gian/số lượng
-- [ ] Public verification bằng QR / verification code
-- [ ] Frontend giao diện xác thực
-- [ ] Deploy Blockchain lên testnet nếu cần
-
----
-
-# BƯỚC TIẾP THEO DỰ KIẾN
-
-Khi làm tiếp:
-
-### 1. Sửa Merkle Proof
-
-Thêm thông tin:
-
-```text
-left / right
-```
-
-### 2. Làm verify Merkle Proof
-
-```text
-leafHash + proof
-        ↓
-tính lại Root
-        ↓
-so sánh Root
-```
-
-### 3. Làm Blockchain verification
-
-```text
-DB AnchorItem
-      ↓
-Merkle Proof
-      ↓
-Merkle Root
-      ↓
-Blockchain getBatch()
-      ↓
-đối chiếu
-```
-
-### 4. Sau đó mới nối với ContractVersion thật.
-
-## Trạng thái
-
-**Đến thời điểm hiện tại: phần Anchor Batch cơ bản đã chạy end-to-end thành công.**
-
-Lần sau tiếp tục từ:
-
-`MerkleService → sửa MerkleProof → Verify`.
+- Contract Version và Appendix upload vào Cloudinary dưới dạng `raw`, không còn đi qua crop/face transformation dành cho avatar.
+- Signature tiếp tục là `image` nhưng không bị avatar transformation; upload lỗi sau bước lưu trữ được bù bằng best-effort delete.
+- Appendix create/update nhận multipart file, backend kiểm tra nội dung PDF/PNG/JPEG, giới hạn 20 MiB và tự tính SHA-256 canonical.
+- `filePublicId` được lưu cho Contract Version/Appendix mới để xoá đúng Cloudinary resource khi rollback, thay file hoặc xoá Appendix.
+- Migration `20260914010000_document_storage_hardening` đã áp dụng thành công trên Neon; tổng cộng 10 migrations.
+- Backend đạt typecheck, build và 16 suites/83 tests. Frontend đã đồng bộ multipart và đạt lint, typecheck, build, 48 files/147 tests.
+- Storage vẫn dùng public secure URL; private/signed delivery, malware scanning, retention và reconciliation khi delete Cloudinary thất bại vẫn là việc production tiếp theo.

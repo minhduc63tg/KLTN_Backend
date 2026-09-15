@@ -31,10 +31,10 @@ describe('ContractsService', () => {
   const partnersService = { assertOwned } as unknown as PartnersService;
   const hashingService = new HashingService();
   const uploadContractVersion = jest.fn();
-  const deleteImage = jest.fn();
+  const deleteDocument = jest.fn();
   const cloudinaryService = {
     uploadContractVersion,
-    deleteImage,
+    deleteDocument,
   } as unknown as CloudinaryService;
   const service = new ContractsService(prisma, partnersService, hashingService, cloudinaryService);
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
@@ -92,6 +92,7 @@ describe('ContractsService', () => {
       versionNumber: 3,
       fileUrl: 'https://files.example.test/contract.pdf',
       fileHash: `0x${'a'.repeat(64)}`,
+      filePublicId: 'KLTN/contracts/version-3.pdf',
       changeNote: null,
       createdBy: ownerId,
       createdAt: new Date(),
@@ -102,7 +103,7 @@ describe('ContractsService', () => {
     } as Express.Multer.File;
     uploadContractVersion.mockResolvedValue({
       secure_url: version.fileUrl,
-      public_id: 'KLTN/contracts/version-3',
+      public_id: version.filePublicId,
     });
 
     const result = await service.createVersion(contractId, ownerId, file, {});
@@ -110,7 +111,10 @@ describe('ContractsService', () => {
     expect(result.versionNumber).toBe(3);
     expect(versionCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ versionNumber: 3 }),
+        data: expect.objectContaining({
+          versionNumber: 3,
+          filePublicId: version.filePublicId,
+        }),
       }),
     );
     expect(versionCreate.mock.calls[0][0].data.fileHash).toBe(

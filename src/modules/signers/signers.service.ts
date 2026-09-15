@@ -428,7 +428,12 @@ export class SignersService {
       });
     }
     const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
-    return this.sign(signerId, SignerStatus.PENDING, uploaded.secure_url);
+    try {
+      return await this.sign(signerId, SignerStatus.PENDING, uploaded.secure_url);
+    } catch (error) {
+      await this.deleteUploadedSignature(uploaded.public_id);
+      throw error;
+    }
   }
 
   async signAsGuest(
@@ -459,7 +464,12 @@ export class SignersService {
       });
     }
     const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
-    return this.sign(signerId, SignerStatus.OTP_VERIFIED, uploaded.secure_url);
+    try {
+      return await this.sign(signerId, SignerStatus.OTP_VERIFIED, uploaded.secure_url);
+    } catch (error) {
+      await this.deleteUploadedSignature(uploaded.public_id);
+      throw error;
+    }
   }
 
   private async createSigner(
@@ -588,6 +598,14 @@ export class SignersService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
+  }
+
+  private async deleteUploadedSignature(publicId: string): Promise<void> {
+    try {
+      await this.cloudinaryService.deleteSignatureImage(publicId);
+    } catch {
+      // Storage cleanup is best-effort and must not hide the signing error.
+    }
   }
 
   private async findOwnedSigner(signerId: string, ownerId: string): Promise<InvitationSigner> {

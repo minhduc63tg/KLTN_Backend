@@ -1,14 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import {
-  IsDateString,
-  IsString,
-  IsUrl,
-  Length,
-  Matches,
-  MaxLength,
-  ValidateIf,
-} from 'class-validator';
+import { IsDateString, IsString, Length, ValidateIf } from 'class-validator';
 
 export class UpdateAppendixDto {
   @ApiPropertyOptional({ minLength: 1, maxLength: 100 })
@@ -26,24 +18,8 @@ export class UpdateAppendixDto {
   @Length(2, 500)
   title?: string;
 
-  @ApiPropertyOptional({ format: 'uri', maxLength: 2048 })
-  @ValidateIf((_object, value) => value !== undefined)
-  @IsString()
-  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
-  @MaxLength(2048)
-  fileUrl?: string;
-
-  @ApiPropertyOptional()
-  @Transform(({ value }: { value: unknown }) =>
-    typeof value === 'string' ? value.trim().toLowerCase() : value,
-  )
-  @ValidateIf((_object, value) => value !== undefined)
-  @Matches(/^0x[0-9a-f]{64}$/, {
-    message: 'fileHash must be a 0x-prefixed lowercase SHA-256 hash',
-  })
-  fileHash?: string;
-
   @ApiPropertyOptional({ format: 'date', nullable: true })
+  @Transform(({ value }: { value: unknown }) => (value === '' ? null : value))
   @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsDateString({ strict: true })
   effectiveDate?: string | null;

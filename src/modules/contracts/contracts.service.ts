@@ -44,6 +44,7 @@ const contractVersionSelect = {
   versionNumber: true,
   fileUrl: true,
   fileHash: true,
+  filePublicId: true,
   changeNote: true,
   createdBy: true,
   createdAt: true,
@@ -197,6 +198,7 @@ export class ContractsService {
                   versionNumber: (aggregate._max.versionNumber ?? 0) + 1,
                   fileUrl: uploaded.secure_url,
                   fileHash,
+                  filePublicId: uploaded.public_id,
                   ...(dto.changeNote ? { changeNote: dto.changeNote.trim() } : {}),
                 },
                 select: contractVersionSelect,
@@ -222,7 +224,7 @@ export class ContractsService {
       }
     } catch (error) {
       try {
-        await this.cloudinaryService.deleteImage(uploaded.public_id);
+        await this.cloudinaryService.deleteDocument(uploaded.public_id);
       } catch {
         // Keep the database error as the primary failure.
       }

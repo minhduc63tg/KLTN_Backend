@@ -59,7 +59,11 @@ describe('SignersService', () => {
   const sendGuestOtp = jest.fn();
   const otpService = { sendGuestInvitation, sendGuestOtp } as unknown as OtpService;
   const uploadSignatureImage = jest.fn();
-  const cloudinaryService = { uploadSignatureImage } as unknown as CloudinaryService;
+  const deleteSignatureImage = jest.fn();
+  const cloudinaryService = {
+    uploadSignatureImage,
+    deleteSignatureImage,
+  } as unknown as CloudinaryService;
   const service = new SignersService(
     prisma,
     configService,
