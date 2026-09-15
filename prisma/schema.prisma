@@ -49,6 +49,13 @@ enum SignerStatus {
   @@map("signer_status")
 }
 
+enum SigningAuthorizationMethod {
+  ACCOUNT_SESSION
+  GUEST_OTP
+
+  @@map("signing_authorization_method")
+}
+
 enum ReminderType {
   SIGNING
   CONTRACT_EXPIRY
@@ -142,25 +149,27 @@ model Partner {
 }
 
 model Contract {
-  id               String            @id @default(uuid()) @db.Uuid
-  code             String            @unique @db.VarChar(100)
-  title            String            @db.VarChar(500)
-  status           ContractStatus    @default(DRAFT)
-  partnerId        String?           @map("partner_id") @db.Uuid
-  createdBy        String            @map("created_by") @db.Uuid
-  signingVersionId String?           @unique @map("signing_version_id") @db.Uuid
-  effectiveDate    DateTime?         @map("effective_date") @db.Date
-  expiryDate       DateTime?         @map("expiry_date") @db.Date
-  extractedData    Json?             @map("extracted_data") @db.JsonB
-  createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt        DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
-  partner          Partner?          @relation(fields: [partnerId], references: [id], onDelete: SetNull)
-  creator          User              @relation("ContractCreator", fields: [createdBy], references: [id], onDelete: Restrict)
-  signingVersion   ContractVersion?  @relation("ContractSigningVersion", fields: [signingVersionId], references: [id], onDelete: Restrict)
-  versions         ContractVersion[] @relation("ContractVersions")
+  id               String               @id @default(uuid()) @db.Uuid
+  code             String               @unique @db.VarChar(100)
+  title            String               @db.VarChar(500)
+  status           ContractStatus       @default(DRAFT)
+  partnerId        String?              @map("partner_id") @db.Uuid
+  createdBy        String               @map("created_by") @db.Uuid
+  signingVersionId String?              @unique @map("signing_version_id") @db.Uuid
+  effectiveDate    DateTime?            @map("effective_date") @db.Date
+  expiryDate       DateTime?            @map("expiry_date") @db.Date
+  extractedData    Json?                @map("extracted_data") @db.JsonB
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  partner          Partner?             @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+  creator          User                 @relation("ContractCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  signingVersion   ContractVersion?     @relation("ContractSigningVersion", fields: [signingVersionId], references: [id], onDelete: Restrict)
+  versions         ContractVersion[]    @relation("ContractVersions")
   appendices       Appendix[]
   signers          ContractSigner[]
   reminders        Reminder[]
+  signingEvidence  SigningEvidence[]
+  finalArtifact    FinalSignedArtifact?
 
   @@index([createdBy])
   @@index([partnerId])
@@ -191,23 +200,25 @@ model ContractVersion {
 }
 
 model Appendix {
-  id                 String              @id @default(uuid()) @db.Uuid
-  contractId         String              @map("contract_id") @db.Uuid
-  code               String              @db.VarChar(100)
-  title              String              @db.VarChar(500)
-  status             AppendixStatus      @default(DRAFT)
-  fileUrl            String              @map("file_url") @db.VarChar(2048)
-  fileHash           String              @map("file_hash") @db.VarChar(66)
-  filePublicId       String?             @map("file_public_id") @db.VarChar(500)
-  effectiveDate      DateTime?           @map("effective_date") @db.Date
-  createdBy          String              @map("created_by") @db.Uuid
-  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
-  contract           Contract            @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  creator            User                @relation("AppendixCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  id                 String               @id @default(uuid()) @db.Uuid
+  contractId         String               @map("contract_id") @db.Uuid
+  code               String               @db.VarChar(100)
+  title              String               @db.VarChar(500)
+  status             AppendixStatus       @default(DRAFT)
+  fileUrl            String               @map("file_url") @db.VarChar(2048)
+  fileHash           String               @map("file_hash") @db.VarChar(66)
+  filePublicId       String?              @map("file_public_id") @db.VarChar(500)
+  effectiveDate      DateTime?            @map("effective_date") @db.Date
+  createdBy          String               @map("created_by") @db.Uuid
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contract           Contract             @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  creator            User                 @relation("AppendixCreator", fields: [createdBy], references: [id], onDelete: Restrict)
   signers            ContractSigner[]
   anchorItems        AnchorItem[]
   publicVerification PublicVerification?
+  signingEvidence    SigningEvidence[]
+  finalArtifact      FinalSignedArtifact?
 
   @@unique([contractId, code])
   @@index([contractId])
@@ -216,28 +227,29 @@ model Appendix {
 }
 
 model ContractSigner {
-  id                  String       @id @default(uuid()) @db.Uuid
-  contractId          String       @map("contract_id") @db.Uuid
-  appendixId          String?      @map("appendix_id") @db.Uuid
-  userId              String?      @map("user_id") @db.Uuid
-  fullName            String       @map("full_name") @db.VarChar(255)
-  email               String       @db.VarChar(320)
-  signerRole          String?      @map("signer_role") @db.VarChar(100)
-  status              SignerStatus @default(PENDING)
-  invitationTokenHash String?      @unique @map("invitation_token_hash") @db.VarChar(64)
-  invitationExpiresAt DateTime?    @map("invitation_expires_at") @db.Timestamptz(6)
-  otpHash             String?      @map("otp_hash") @db.VarChar(255)
-  otpExpiresAt        DateTime?    @map("otp_expires_at") @db.Timestamptz(6)
-  otpVerifiedAt       DateTime?    @map("otp_verified_at") @db.Timestamptz(6)
-  otpAttemptCount     Int          @default(0) @map("otp_attempt_count")
-  otpLastSentAt       DateTime?    @map("otp_last_sent_at") @db.Timestamptz(6)
-  signatureImageUrl   String?      @map("signature_image_url") @db.VarChar(2048)
-  signedAt            DateTime?    @map("signed_at") @db.Timestamptz(6)
-  createdAt           DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt           DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
-  contract            Contract     @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  appendix            Appendix?    @relation(fields: [appendixId], references: [id], onDelete: Cascade)
-  user                User?        @relation(fields: [userId], references: [id], onDelete: SetNull)
+  id                  String           @id @default(uuid()) @db.Uuid
+  contractId          String           @map("contract_id") @db.Uuid
+  appendixId          String?          @map("appendix_id") @db.Uuid
+  userId              String?          @map("user_id") @db.Uuid
+  fullName            String           @map("full_name") @db.VarChar(255)
+  email               String           @db.VarChar(320)
+  signerRole          String?          @map("signer_role") @db.VarChar(100)
+  status              SignerStatus     @default(PENDING)
+  invitationTokenHash String?          @unique @map("invitation_token_hash") @db.VarChar(64)
+  invitationExpiresAt DateTime?        @map("invitation_expires_at") @db.Timestamptz(6)
+  otpHash             String?          @map("otp_hash") @db.VarChar(255)
+  otpExpiresAt        DateTime?        @map("otp_expires_at") @db.Timestamptz(6)
+  otpVerifiedAt       DateTime?        @map("otp_verified_at") @db.Timestamptz(6)
+  otpAttemptCount     Int              @default(0) @map("otp_attempt_count")
+  otpLastSentAt       DateTime?        @map("otp_last_sent_at") @db.Timestamptz(6)
+  signatureImageUrl   String?          @map("signature_image_url") @db.VarChar(2048)
+  signedAt            DateTime?        @map("signed_at") @db.Timestamptz(6)
+  createdAt           DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contract            Contract         @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix            Appendix?        @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  user                User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  evidence            SigningEvidence?
 
   @@index([contractId])
   @@index([appendixId])
@@ -245,6 +257,50 @@ model ContractSigner {
   @@index([email])
   @@index([contractId, appendixId, status])
   @@map("contract_signers")
+}
+
+model SigningEvidence {
+  id                  String                     @id @default(uuid()) @db.Uuid
+  signerId            String                     @unique @map("signer_id") @db.Uuid
+  contractId          String                     @map("contract_id") @db.Uuid
+  appendixId          String?                    @map("appendix_id") @db.Uuid
+  sourceDocumentHash  String                     @map("source_document_hash") @db.VarChar(66)
+  signatureImageHash  String                     @map("signature_image_hash") @db.VarChar(66)
+  signaturePublicId   String                     @map("signature_public_id") @db.VarChar(500)
+  authorizationMethod SigningAuthorizationMethod @map("authorization_method")
+  consentedAt         DateTime                   @map("consented_at") @db.Timestamptz(6)
+  ipAddress           String?                    @map("ip_address") @db.VarChar(64)
+  userAgent           String?                    @map("user_agent") @db.VarChar(1000)
+  createdAt           DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
+  signer              ContractSigner             @relation(fields: [signerId], references: [id], onDelete: Cascade)
+  contract            Contract                   @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix            Appendix?                  @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+
+  @@index([contractId])
+  @@index([appendixId])
+  @@index([sourceDocumentHash])
+  @@map("signing_evidence")
+}
+
+model FinalSignedArtifact {
+  id             String       @id @default(uuid()) @db.Uuid
+  contractId     String?      @unique @map("contract_id") @db.Uuid
+  appendixId     String?      @unique @map("appendix_id") @db.Uuid
+  sourceFileHash String       @map("source_file_hash") @db.VarChar(66)
+  evidenceHash   String       @map("evidence_hash") @db.VarChar(66)
+  fileUrl        String       @map("file_url") @db.VarChar(2048)
+  fileHash       String       @map("file_hash") @db.VarChar(66)
+  filePublicId   String       @map("file_public_id") @db.VarChar(500)
+  formatVersion  String       @default("SIGNED_PDF_V1") @map("format_version") @db.VarChar(50)
+  generatedAt    DateTime     @map("generated_at") @db.Timestamptz(6)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract       Contract?    @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix       Appendix?    @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  anchorItems    AnchorItem[]
+
+  @@index([fileHash])
+  @@index([evidenceHash])
+  @@map("final_signed_artifacts")
 }
 
 model Reminder {
@@ -301,20 +357,23 @@ model AnchorBatch {
 }
 
 model AnchorItem {
-  id                String           @id @default(uuid()) @db.Uuid
-  batchId           String           @map("batch_id") @db.Uuid
-  contractVersionId String?          @map("contract_version_id") @db.Uuid
-  appendixId        String?          @map("appendix_id") @db.Uuid
-  leafHash          String           @map("leaf_hash") @db.VarChar(66)
-  merkleProof       Json             @map("merkle_proof") @db.JsonB
+  id                String               @id @default(uuid()) @db.Uuid
+  batchId           String               @map("batch_id") @db.Uuid
+  contractVersionId String?              @map("contract_version_id") @db.Uuid
+  appendixId        String?              @map("appendix_id") @db.Uuid
+  finalArtifactId   String?              @map("final_artifact_id") @db.Uuid
+  leafHash          String               @map("leaf_hash") @db.VarChar(66)
+  merkleProof       Json                 @map("merkle_proof") @db.JsonB
   position          Int
-  batch             AnchorBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
-  contractVersion   ContractVersion? @relation(fields: [contractVersionId], references: [id], onDelete: Restrict)
-  appendix          Appendix?        @relation(fields: [appendixId], references: [id], onDelete: Restrict)
+  batch             AnchorBatch          @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  contractVersion   ContractVersion?     @relation(fields: [contractVersionId], references: [id], onDelete: Restrict)
+  appendix          Appendix?            @relation(fields: [appendixId], references: [id], onDelete: Restrict)
+  finalArtifact     FinalSignedArtifact? @relation(fields: [finalArtifactId], references: [id], onDelete: Restrict)
 
   @@index([batchId])
   @@index([contractVersionId])
   @@index([appendixId])
+  @@index([finalArtifactId])
   @@map("anchor_items")
 }
 

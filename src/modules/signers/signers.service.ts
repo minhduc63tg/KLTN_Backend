@@ -7,13 +7,19 @@ import {
   NotFoundException,
   ServiceUnavailableException,
   UnauthorizedException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { AppendixStatus, ContractStatus, SignerStatus } from '../../generated/prisma/enums.js';
+import {
+  AppendixStatus,
+  ContractStatus,
+  SignerStatus,
+  SigningAuthorizationMethod,
+} from '../../generated/prisma/enums.js';
 import type { CreateSignerDto } from './dto/create-signer.dto.js';
 import { CloudinaryService } from '../users/cloudinary.service.js';
 import { OtpService } from '../auth/otp.service.js';
@@ -24,6 +30,9 @@ import type {
   VerifyGuestOtpDto,
 } from './dto/guest-otp.dto.js';
 import type { GuestSignDocumentDto } from './dto/sign-document.dto.js';
+import type { SignDocumentDto } from './dto/sign-document.dto.js';
+import { FinalArtifactsService } from '../final-artifacts/final-artifacts.service.js';
+import { HashingService } from '../hashing/hashing.service.js';
 import {
   CreateSignerResponseDto,
   type InvitationResponseDto,
@@ -67,6 +76,16 @@ type InvitationSigner = Prisma.ContractSignerGetPayload<{
   select: typeof invitationSignerSelect;
 }>;
 
+export interface SigningRequestEvidence {
+  ipAddress: string | null;
+  userAgent: string | null;
+}
+
+interface CompletedSigningTarget {
+  contractId?: string;
+  appendixId?: string;
+}
+
 @Injectable()
 export class SignersService {
   private readonly otpHmacKey: Buffer;
@@ -84,6 +103,8 @@ export class SignersService {
     private readonly jwtService: JwtService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly otpService: OtpService,
+    private readonly hashingService: HashingService,
+    private readonly finalArtifactsService: FinalArtifactsService,
   ) {
     const masterSecret = this.configService.getOrThrow<string>('JWT_REFRESH_SECRET');
     this.otpHmacKey = createHmac('sha256', masterSecret).update('guest-otp-hmac-v1').digest();
@@ -196,7 +217,10 @@ export class SignersService {
       invitation.token,
       invitation.expiresAt,
     );
-    return { invitationToken: invitation.token, invitationExpiresAt: invitation.expiresAt };
+    return {
+      invitationToken: invitation.token,
+      invitationExpiresAt: invitation.expiresAt,
+    };
   }
 
   async remove(signerId: string, ownerId: string): Promise<void> {
@@ -414,7 +438,9 @@ export class SignersService {
   async signAsRegistered(
     signerId: string,
     userId: string,
+    _dto: SignDocumentDto,
     file: Express.Multer.File,
+    requestEvidence: SigningRequestEvidence,
   ): Promise<SignerResponseDto> {
     const signer = await this.prisma.contractSigner.findUnique({
       where: { id: signerId },
@@ -427,19 +453,36 @@ export class SignersService {
         code: 'SIGNER_NOT_AUTHORIZED',
       });
     }
+    this.assertSupportedSignature(file.buffer);
+    const signatureImageHash = this.hashingService.hashBuffer(file.buffer);
     const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
+    let signed: {
+      signer: SignerResponseDto;
+      completedTarget: CompletedSigningTarget | null;
+    };
     try {
-      return await this.sign(signerId, SignerStatus.PENDING, uploaded.secure_url);
+      signed = await this.sign(
+        signerId,
+        SignerStatus.PENDING,
+        uploaded.secure_url,
+        uploaded.public_id,
+        signatureImageHash,
+        SigningAuthorizationMethod.ACCOUNT_SESSION,
+        requestEvidence,
+      );
     } catch (error) {
       await this.deleteUploadedSignature(uploaded.public_id);
       throw error;
     }
+    await this.tryGenerateFinalArtifact(signed.completedTarget);
+    return signed.signer;
   }
 
   async signAsGuest(
     signerId: string,
     dto: GuestSignDocumentDto,
     file: Express.Multer.File,
+    requestEvidence: SigningRequestEvidence,
   ): Promise<SignerResponseDto> {
     const payload = await this.verifyGuestSigningToken(dto.guestSigningToken);
     if (payload.signerId !== signerId || payload.sub !== signerId) {
@@ -463,13 +506,29 @@ export class SignersService {
         code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID',
       });
     }
+    this.assertSupportedSignature(file.buffer);
+    const signatureImageHash = this.hashingService.hashBuffer(file.buffer);
     const uploaded = await this.cloudinaryService.uploadSignatureImage(file);
+    let signed: {
+      signer: SignerResponseDto;
+      completedTarget: CompletedSigningTarget | null;
+    };
     try {
-      return await this.sign(signerId, SignerStatus.OTP_VERIFIED, uploaded.secure_url);
+      signed = await this.sign(
+        signerId,
+        SignerStatus.OTP_VERIFIED,
+        uploaded.secure_url,
+        uploaded.public_id,
+        signatureImageHash,
+        SigningAuthorizationMethod.GUEST_OTP,
+        requestEvidence,
+      );
     } catch (error) {
       await this.deleteUploadedSignature(uploaded.public_id);
       throw error;
     }
+    await this.tryGenerateFinalArtifact(signed.completedTarget);
+    return signed.signer;
   }
 
   private async createSigner(
@@ -478,7 +537,10 @@ export class SignersService {
     dto: CreateSignerDto,
   ): Promise<CreateSignerResponseDto> {
     const email = dto.email.trim().toLowerCase();
-    const user = await this.prisma.user.findUnique({ where: { email }, select: { id: true } });
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
+    });
     const invitation = user ? null : this.createInvitation();
     try {
       const signer = await this.prisma.contractSigner.create({
@@ -530,15 +592,28 @@ export class SignersService {
     signerId: string,
     expectedStatus: SignerStatus,
     signatureImageUrl: string,
-  ): Promise<SignerResponseDto> {
+    signaturePublicId: string,
+    signatureImageHash: string,
+    authorizationMethod: SigningAuthorizationMethod,
+    requestEvidence: SigningRequestEvidence,
+  ): Promise<{
+    signer: SignerResponseDto;
+    completedTarget: CompletedSigningTarget | null;
+  }> {
     return this.prisma.$transaction(
       async (transaction) => {
         const signer = await transaction.contractSigner.findUnique({
           where: { id: signerId },
           select: {
             ...signerSelect,
-            contract: { select: { status: true, signingVersionId: true } },
-            appendix: { select: { status: true } },
+            contract: {
+              select: {
+                status: true,
+                signingVersionId: true,
+                signingVersion: { select: { fileHash: true } },
+              },
+            },
+            appendix: { select: { status: true, fileHash: true } },
           },
         });
         if (!signer) this.throwSignerNotFound();
@@ -557,6 +632,15 @@ export class SignersService {
         }
 
         const now = new Date();
+        const sourceDocumentHash = signer.appendixId
+          ? signer.appendix?.fileHash
+          : signer.contract.signingVersion?.fileHash;
+        if (!sourceDocumentHash) {
+          throw new ConflictException({
+            message: 'The frozen signing document hash is unavailable.',
+            code: 'SIGNING_DOCUMENT_HASH_UNAVAILABLE',
+          });
+        }
         const result = await transaction.contractSigner.updateMany({
           where: { id: signerId, status: expectedStatus },
           data: {
@@ -566,6 +650,41 @@ export class SignersService {
           },
         });
         if (result.count !== 1) this.throwSigningStateChanged();
+
+        await transaction.signingEvidence.create({
+          data: {
+            signerId,
+            contractId: signer.contractId,
+            appendixId: signer.appendixId,
+            sourceDocumentHash,
+            signatureImageHash,
+            signaturePublicId,
+            authorizationMethod,
+            consentedAt: now,
+            ipAddress: requestEvidence.ipAddress?.slice(0, 64) ?? null,
+            userAgent: requestEvidence.userAgent?.slice(0, 1000) ?? null,
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: signer.appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
+            entityId: signerId,
+            action: 'SIGNER_SIGNED',
+            actorId: signer.userId,
+            actorType:
+              authorizationMethod === SigningAuthorizationMethod.ACCOUNT_SESSION
+                ? 'REGISTERED_USER'
+                : 'GUEST',
+            metadata: {
+              contractId: signer.contractId,
+              appendixId: signer.appendixId,
+              sourceDocumentHash,
+              signatureImageHash,
+              authorizationMethod,
+              consentedAt: now.toISOString(),
+            },
+          },
+        });
 
         const remaining = await transaction.contractSigner.count({
           where: {
@@ -594,10 +713,46 @@ export class SignersService {
           where: { id: signerId },
           select: signerSelect,
         });
-        return SignerResponseDto.fromRecord(signed);
+        return {
+          signer: SignerResponseDto.fromRecord(signed),
+          completedTarget:
+            remaining === 0
+              ? signer.appendixId
+                ? { appendixId: signer.appendixId }
+                : { contractId: signer.contractId }
+              : null,
+        };
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
+  }
+
+  private assertSupportedSignature(buffer: Buffer): void {
+    const fileType = this.hashingService.detectDocumentType(buffer);
+    if (fileType !== 'PNG' && fileType !== 'JPEG') {
+      throw new UnsupportedMediaTypeException({
+        message: 'Only PNG and JPEG signature image contents are supported.',
+        code: 'SIGNATURE_FILE_TYPE_UNSUPPORTED',
+      });
+    }
+  }
+
+  private async tryGenerateFinalArtifact(target: CompletedSigningTarget | null): Promise<void> {
+    if (!target) return;
+    try {
+      if (target.contractId) {
+        await this.finalArtifactsService.ensureForTarget({
+          contractId: target.contractId,
+        });
+      } else if (target.appendixId) {
+        await this.finalArtifactsService.ensureForTarget({
+          appendixId: target.appendixId,
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown finalization error.';
+      console.warn(`Final signed artifact generation will require retry: ${message}`);
+    }
   }
 
   private async deleteUploadedSignature(publicId: string): Promise<void> {
@@ -756,7 +911,10 @@ export class SignersService {
   }
 
   private throwContractNotFound(): never {
-    throw new NotFoundException({ message: 'Contract was not found.', code: 'CONTRACT_NOT_FOUND' });
+    throw new NotFoundException({
+      message: 'Contract was not found.',
+      code: 'CONTRACT_NOT_FOUND',
+    });
   }
 
   private throwContractVersionNotFound(): never {
@@ -767,11 +925,17 @@ export class SignersService {
   }
 
   private throwAppendixNotFound(): never {
-    throw new NotFoundException({ message: 'Appendix was not found.', code: 'APPENDIX_NOT_FOUND' });
+    throw new NotFoundException({
+      message: 'Appendix was not found.',
+      code: 'APPENDIX_NOT_FOUND',
+    });
   }
 
   private throwSignerNotFound(): never {
-    throw new NotFoundException({ message: 'Signer was not found.', code: 'SIGNER_NOT_FOUND' });
+    throw new NotFoundException({
+      message: 'Signer was not found.',
+      code: 'SIGNER_NOT_FOUND',
+    });
   }
 
   private throwSigningStateChanged(): never {

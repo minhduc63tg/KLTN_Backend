@@ -3,9 +3,15 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../../database/prisma.service.js';
-import { ContractStatus, SignerStatus } from '../../generated/prisma/enums.js';
+import {
+  ContractStatus,
+  SignerStatus,
+  SigningAuthorizationMethod,
+} from '../../generated/prisma/enums.js';
 import { CloudinaryService } from '../users/cloudinary.service.js';
 import { OtpService } from '../auth/otp.service.js';
+import { FinalArtifactsService } from '../final-artifacts/final-artifacts.service.js';
+import { HashingService } from '../hashing/hashing.service.js';
 import { SignersService } from './signers.service.js';
 
 describe('SignersService', () => {
@@ -57,19 +63,28 @@ describe('SignersService', () => {
   } as unknown as JwtService;
   const sendGuestInvitation = jest.fn();
   const sendGuestOtp = jest.fn();
-  const otpService = { sendGuestInvitation, sendGuestOtp } as unknown as OtpService;
+  const otpService = {
+    sendGuestInvitation,
+    sendGuestOtp,
+  } as unknown as OtpService;
   const uploadSignatureImage = jest.fn();
   const deleteSignatureImage = jest.fn();
   const cloudinaryService = {
     uploadSignatureImage,
     deleteSignatureImage,
   } as unknown as CloudinaryService;
+  const ensureForTarget = jest.fn();
+  const finalArtifactsService = {
+    ensureForTarget,
+  } as unknown as FinalArtifactsService;
   const service = new SignersService(
     prisma,
     configService,
     jwtService,
     cloudinaryService,
     otpService,
+    new HashingService(),
+    finalArtifactsService,
   );
 
   const ownerId = '7a6d4551-94a7-4434-9c92-c169726399a7';
@@ -94,7 +109,10 @@ describe('SignersService', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('returns a one-time invitation for a guest while storing only its hash', async () => {
-    contractFindFirst.mockResolvedValue({ id: contractId, status: ContractStatus.DRAFT });
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+    });
     userFindUnique.mockResolvedValue(null);
     signerCreate.mockResolvedValue(baseSigner);
 
@@ -121,7 +139,10 @@ describe('SignersService', () => {
   });
 
   it('links a registered signer by normalized email without creating an invitation', async () => {
-    contractFindFirst.mockResolvedValue({ id: contractId, status: ContractStatus.DRAFT });
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+    });
     userFindUnique.mockResolvedValue({ id: ownerId });
     signerCreate.mockResolvedValue({ ...baseSigner, userId: ownerId });
 
@@ -133,7 +154,10 @@ describe('SignersService', () => {
     expect(result.invitationToken).toBeUndefined();
     expect(signerCreate).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ userId: ownerId, email: 'account@example.com' }),
+        data: expect.objectContaining({
+          userId: ownerId,
+          email: 'account@example.com',
+        }),
       }),
     );
   });
@@ -199,7 +223,9 @@ describe('SignersService', () => {
       appendix: null,
     });
 
-    const result = await service.requestGuestOtp({ invitationToken: 'x'.repeat(43) });
+    const result = await service.requestGuestOtp({
+      invitationToken: 'x'.repeat(43),
+    });
     const storedData = signerUpdate.mock.calls[0]?.[0] as {
       data: { otpHash: string };
     };
@@ -232,12 +258,88 @@ describe('SignersService', () => {
   });
 
   it('rejects a registered signature when the signer row belongs to another account', async () => {
-    signerFindUnique.mockResolvedValue({ userId: 'cf28233a-2243-44fb-a099-f765e4c99a15' });
+    signerFindUnique.mockResolvedValue({
+      userId: 'cf28233a-2243-44fb-a099-f765e4c99a15',
+    });
 
     await expect(
-      service.signAsRegistered(signerId, ownerId, {
-        buffer: Buffer.from('signature'),
-      } as Express.Multer.File),
+      service.signAsRegistered(
+        signerId,
+        ownerId,
+        { consent: true },
+        { buffer: Buffer.from('signature') } as Express.Multer.File,
+        { ipAddress: '127.0.0.1', userAgent: 'Jest' },
+      ),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('persists immutable evidence and finalizes after the last registered signature', async () => {
+    const signature = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const sourceDocumentHash = `0x${'a'.repeat(64)}`;
+    const signingEvidenceCreate = jest.fn().mockResolvedValue({});
+    const auditLogCreate = jest.fn().mockResolvedValue({});
+    const signerTransactionFindUnique = jest.fn().mockResolvedValue({
+      ...baseSigner,
+      userId: ownerId,
+      contract: {
+        status: ContractStatus.PENDING_SIGNATURE,
+        signingVersionId: versionId,
+        signingVersion: { fileHash: sourceDocumentHash },
+      },
+      appendix: null,
+    });
+    const signedRecord = {
+      ...baseSigner,
+      userId: ownerId,
+      status: SignerStatus.SIGNED,
+      signatureImageUrl: 'https://res.cloudinary.com/demo/image/upload/signature.png',
+      signedAt: new Date(),
+    };
+    signerFindUnique.mockResolvedValue({ userId: ownerId });
+    uploadSignatureImage.mockResolvedValue({
+      secure_url: signedRecord.signatureImageUrl,
+      public_id: 'KLTN/signatures/signer',
+    });
+    transaction.mockImplementationOnce(async (callback: (client: unknown) => Promise<unknown>) =>
+      callback({
+        contractSigner: {
+          findUnique: signerTransactionFindUnique,
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          count: jest.fn().mockResolvedValue(0),
+          findUniqueOrThrow: jest.fn().mockResolvedValue(signedRecord),
+        },
+        signingEvidence: { create: signingEvidenceCreate },
+        auditLog: { create: auditLogCreate },
+        contract: { update: jest.fn().mockResolvedValue({}) },
+      }),
+    );
+    ensureForTarget.mockResolvedValue(undefined);
+
+    const result = await service.signAsRegistered(
+      signerId,
+      ownerId,
+      { consent: true },
+      { buffer: signature } as Express.Multer.File,
+      { ipAddress: '127.0.0.1', userAgent: 'Jest browser' },
+    );
+
+    expect(signingEvidenceCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        signerId,
+        contractId,
+        sourceDocumentHash,
+        signatureImageHash: new HashingService().hashBuffer(signature),
+        signaturePublicId: 'KLTN/signatures/signer',
+        authorizationMethod: SigningAuthorizationMethod.ACCOUNT_SESSION,
+        ipAddress: '127.0.0.1',
+        userAgent: 'Jest browser',
+      }),
+    });
+    expect(auditLogCreate).toHaveBeenCalled();
+    expect(ensureForTarget).toHaveBeenCalledWith({ contractId });
+    expect(result.status).toBe(SignerStatus.SIGNED);
   });
 });

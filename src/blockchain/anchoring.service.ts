@@ -146,6 +146,9 @@ export class AnchoringService {
                 signingVersion: {
                   select: { id: true, contractId: true, fileHash: true },
                 },
+                finalArtifact: {
+                  select: { id: true, fileHash: true, sourceFileHash: true },
+                },
               },
             });
             if (!contract) {
@@ -175,10 +178,25 @@ export class AnchoringService {
                 code: 'CONTRACT_SIGNING_VERSION_INVALID',
               });
             }
+            if (!contract.finalArtifact) {
+              throw new ConflictException({
+                message: 'The canonical final signed PDF has not been generated.',
+                code: 'FINAL_ARTIFACT_NOT_READY',
+              });
+            }
+            if (contract.finalArtifact.sourceFileHash !== contract.signingVersion.fileHash) {
+              throw new ConflictException({
+                message: 'The final artifact was not generated from the frozen signing version.',
+                code: 'FINAL_ARTIFACT_SOURCE_MISMATCH',
+              });
+            }
 
             const existingAnchor = await transaction.anchorItem.findFirst({
               where: {
-                contractVersionId: contract.signingVersionId,
+                OR: [
+                  { contractVersionId: contract.signingVersionId },
+                  { finalArtifactId: contract.finalArtifact.id },
+                ],
                 batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
               },
               select: { batch: { select: { status: true } } },
@@ -197,21 +215,29 @@ export class AnchoringService {
 
             const merkleResult = this.merkleService.buildMerkleRoot([
               contract.signingVersion.fileHash,
+              contract.finalArtifact.fileHash,
             ]);
-            const item = merkleResult.items[0];
             const batch = await transaction.anchorBatch.create({
               data: {
                 strategy: AnchoringStrategy.INDIVIDUAL,
                 status: AnchorStatus.PENDING,
-                itemCount: 1,
+                itemCount: 2,
                 merkleRoot: merkleResult.merkleRoot,
                 items: {
-                  create: {
-                    contractVersionId: contract.signingVersionId,
-                    leafHash: item.leafHash,
-                    merkleProof: item.merkleProof,
-                    position: item.position,
-                  },
+                  create: [
+                    {
+                      contractVersionId: contract.signingVersionId,
+                      leafHash: merkleResult.items[0].leafHash,
+                      merkleProof: merkleResult.items[0].merkleProof,
+                      position: merkleResult.items[0].position,
+                    },
+                    {
+                      finalArtifactId: contract.finalArtifact.id,
+                      leafHash: merkleResult.items[1].leafHash,
+                      merkleProof: merkleResult.items[1].merkleProof,
+                      position: merkleResult.items[1].position,
+                    },
+                  ],
                 },
               },
               select: anchorBatchSelect,
@@ -219,7 +245,11 @@ export class AnchoringService {
 
             return {
               batch,
-              target: { contractVersionId: contract.signingVersionId, appendixId: null },
+              target: {
+                contractVersionId: contract.signingVersionId,
+                appendixId: null,
+                finalArtifactId: contract.finalArtifact.id,
+              },
             };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
@@ -255,7 +285,14 @@ export class AnchoringService {
           async (transaction) => {
             const appendix = await transaction.appendix.findFirst({
               where: { id: appendixId, contract: { createdBy: ownerId } },
-              select: { id: true, status: true, fileHash: true },
+              select: {
+                id: true,
+                status: true,
+                fileHash: true,
+                finalArtifact: {
+                  select: { id: true, fileHash: true, sourceFileHash: true },
+                },
+              },
             });
             if (!appendix) {
               throw new NotFoundException({
@@ -269,10 +306,22 @@ export class AnchoringService {
                 code: 'APPENDIX_NOT_READY_FOR_ANCHOR',
               });
             }
+            if (!appendix.finalArtifact) {
+              throw new ConflictException({
+                message: 'The canonical final signed PDF has not been generated.',
+                code: 'FINAL_ARTIFACT_NOT_READY',
+              });
+            }
+            if (appendix.finalArtifact.sourceFileHash !== appendix.fileHash) {
+              throw new ConflictException({
+                message: 'The final artifact was not generated from the signed appendix source.',
+                code: 'FINAL_ARTIFACT_SOURCE_MISMATCH',
+              });
+            }
 
             const existingAnchor = await transaction.anchorItem.findFirst({
               where: {
-                appendixId: appendix.id,
+                OR: [{ appendixId: appendix.id }, { finalArtifactId: appendix.finalArtifact.id }],
                 batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
               },
               select: { batch: { select: { status: true } } },
@@ -287,21 +336,31 @@ export class AnchoringService {
               });
             }
 
-            const merkleResult = this.merkleService.buildMerkleRoot([appendix.fileHash]);
-            const item = merkleResult.items[0];
+            const merkleResult = this.merkleService.buildMerkleRoot([
+              appendix.fileHash,
+              appendix.finalArtifact.fileHash,
+            ]);
             const batch = await transaction.anchorBatch.create({
               data: {
                 strategy: AnchoringStrategy.INDIVIDUAL,
                 status: AnchorStatus.PENDING,
-                itemCount: 1,
+                itemCount: 2,
                 merkleRoot: merkleResult.merkleRoot,
                 items: {
-                  create: {
-                    appendixId: appendix.id,
-                    leafHash: item.leafHash,
-                    merkleProof: item.merkleProof,
-                    position: item.position,
-                  },
+                  create: [
+                    {
+                      appendixId: appendix.id,
+                      leafHash: merkleResult.items[0].leafHash,
+                      merkleProof: merkleResult.items[0].merkleProof,
+                      position: merkleResult.items[0].position,
+                    },
+                    {
+                      finalArtifactId: appendix.finalArtifact.id,
+                      leafHash: merkleResult.items[1].leafHash,
+                      merkleProof: merkleResult.items[1].merkleProof,
+                      position: merkleResult.items[1].position,
+                    },
+                  ],
                 },
               },
               select: anchorBatchSelect,
@@ -309,7 +368,11 @@ export class AnchoringService {
 
             return {
               batch,
-              target: { contractVersionId: null, appendixId: appendix.id },
+              target: {
+                contractVersionId: null,
+                appendixId: appendix.id,
+                finalArtifactId: appendix.finalArtifact.id,
+              },
             };
           },
           { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },

@@ -6,7 +6,11 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:3000/api/v1", "type": "string" },
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000/api/v1",
+      "type": "string"
+    },
     { "key": "runSuffix", "value": "", "type": "string" },
     { "key": "ownerEmail", "value": "", "type": "string" },
     { "key": "registeredSignerEmail", "value": "", "type": "string" },
@@ -270,7 +274,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -301,7 +311,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -333,7 +349,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -341,7 +363,11 @@
               "mode": "formdata",
               "formdata": [
                 { "key": "file", "type": "file", "src": [] },
-                { "key": "changeNote", "value": "Initial Stage 5 signing version", "type": "text" }
+                {
+                  "key": "changeNote",
+                  "value": "Initial Stage 5 signing version",
+                  "type": "text"
+                }
               ]
             },
             "url": "{{baseUrl}}/contracts/{{contractId}}/versions",
@@ -368,7 +394,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -400,7 +432,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -431,7 +469,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
@@ -454,7 +498,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -483,7 +533,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{signerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{signerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
@@ -509,16 +565,25 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{signerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{signerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
             "body": {
               "mode": "formdata",
-              "formdata": [{ "key": "signature", "type": "file", "src": [] }]
+              "formdata": [
+                { "key": "signature", "type": "file", "src": [] },
+                { "key": "consent", "value": "true", "type": "text" }
+              ]
             },
             "url": "{{baseUrl}}/signers/{{registeredSignerId}}/sign",
-            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+            "description": "Select a PNG or JPEG signature image and keep consent=true. Do not manually set Content-Type."
           }
         },
         {
@@ -538,7 +603,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
@@ -628,11 +699,16 @@
               "mode": "formdata",
               "formdata": [
                 { "key": "signature", "type": "file", "src": [] },
-                { "key": "guestSigningToken", "value": "{{guestSigningToken}}", "type": "text" }
+                {
+                  "key": "guestSigningToken",
+                  "value": "{{guestSigningToken}}",
+                  "type": "text"
+                },
+                { "key": "consent", "value": "true", "type": "text" }
               ]
             },
             "url": "{{baseUrl}}/guest-signing/signers/{{guestSignerId}}/sign",
-            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+            "description": "Select a PNG or JPEG signature image and keep consent=true. The final PDF is generated after this last contract signature."
           }
         },
         {
@@ -652,11 +728,53 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/contracts/{{contractId}}"
+          }
+        },
+        {
+          "name": "20A - Generate or get canonical final signed PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Final contract artifact ready - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('CONTRACT');",
+                  "pm.expect(body.fileHash).to.match(/^0x[0-9a-f]{64}$/);",
+                  "pm.expect(body.evidence.length).to.eql(2);",
+                  "pm.collectionVariables.set('contractFinalArtifactId', body.id);",
+                  "pm.collectionVariables.set('contractFinalFileUrl', body.fileUrl);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/contracts/{{contractId}}/final-artifact",
+            "description": "Idempotent retry endpoint. It returns the artifact automatically generated after the last signature, or generates it if finalization previously failed."
           }
         },
         {
@@ -671,6 +789,8 @@
                   "const body = pm.response.json();",
                   "pm.expect(body.targetType).to.eql('CONTRACT_VERSION');",
                   "pm.expect(body.contractVersionId).to.eql(pm.collectionVariables.get('contractVersionId'));",
+                  "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('contractFinalArtifactId'));",
+                  "pm.expect(body.itemCount).to.eql(2);",
                   "pm.expect(body.status).to.eql('CONFIRMED');",
                   "pm.collectionVariables.set('contractAnchorBatchId', body.id);",
                   "pm.collectionVariables.set('contractTxHash', body.txHash);"
@@ -681,7 +801,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -690,6 +816,38 @@
               "raw": "{\n  \"contractId\": \"{{contractId}}\"\n}"
             },
             "url": "{{baseUrl}}/blockchain/anchor"
+          }
+        },
+        {
+          "name": "21A - Verify stored final signed PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Final artifact verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('contractFinalArtifactId'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/verify/final-artifact/{{contractFinalArtifactId}}"
           }
         },
         {
@@ -712,7 +870,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
@@ -738,7 +902,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -771,7 +941,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -854,7 +1030,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -884,7 +1066,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -892,7 +1080,11 @@
               "mode": "formdata",
               "formdata": [
                 { "key": "code", "value": "PL-{{runSuffix}}", "type": "text" },
-                { "key": "title", "value": "Stage 5 Postman appendix", "type": "text" },
+                {
+                  "key": "title",
+                  "value": "Stage 5 Postman appendix",
+                  "type": "text"
+                },
                 {
                   "key": "file",
                   "type": "file",
@@ -924,7 +1116,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -951,7 +1149,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -1038,11 +1242,16 @@
               "mode": "formdata",
               "formdata": [
                 { "key": "signature", "type": "file", "src": [] },
-                { "key": "guestSigningToken", "value": "{{guestSigningToken}}", "type": "text" }
+                {
+                  "key": "guestSigningToken",
+                  "value": "{{guestSigningToken}}",
+                  "type": "text"
+                },
+                { "key": "consent", "value": "true", "type": "text" }
               ]
             },
             "url": "{{baseUrl}}/guest-signing/signers/{{appendixGuestSignerId}}/sign",
-            "description": "Select a PNG, JPEG or WebP signature image. Do not manually set Content-Type."
+            "description": "Select a PNG or JPEG signature image and keep consent=true. The final PDF is generated after this last appendix signature."
           }
         },
         {
@@ -1062,11 +1271,51 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
             "url": "{{baseUrl}}/appendices/{{appendixId}}"
+          }
+        },
+        {
+          "name": "08A - Generate or get Appendix final signed PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Final Appendix artifact ready - 201', function () { pm.response.to.have.status(201); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.targetType).to.eql('APPENDIX');",
+                  "pm.expect(body.fileHash).to.match(/^0x[0-9a-f]{64}$/);",
+                  "pm.collectionVariables.set('appendixFinalArtifactId', body.id);",
+                  "pm.collectionVariables.set('appendixFinalFileUrl', body.fileUrl);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [],
+            "url": "{{baseUrl}}/appendices/{{appendixId}}/final-artifact"
           }
         },
         {
@@ -1081,6 +1330,8 @@
                   "const body = pm.response.json();",
                   "pm.expect(body.targetType).to.eql('APPENDIX');",
                   "pm.expect(body.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
+                  "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('appendixFinalArtifactId'));",
+                  "pm.expect(body.itemCount).to.eql(2);",
                   "pm.expect(body.status).to.eql('CONFIRMED');",
                   "pm.collectionVariables.set('appendixAnchorBatchId', body.id);",
                   "pm.collectionVariables.set('appendixTxHash', body.txHash);"
@@ -1091,7 +1342,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [{ "key": "Content-Type", "value": "application/json" }],
@@ -1100,6 +1357,38 @@
               "raw": "{\n  \"appendixId\": \"{{appendixId}}\"\n}"
             },
             "url": "{{baseUrl}}/blockchain/anchor/appendix"
+          }
+        },
+        {
+          "name": "09A - Verify stored Appendix final signed PDF",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Final Appendix artifact verified - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.verified).to.eql(true);",
+                  "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('appendixFinalArtifactId'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/verify/final-artifact/{{appendixFinalArtifactId}}"
           }
         },
         {
@@ -1122,7 +1411,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "GET",
             "header": [],
@@ -1148,7 +1443,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],
@@ -1181,7 +1482,13 @@
           "request": {
             "auth": {
               "type": "bearer",
-              "bearer": [{ "key": "token", "value": "{{ownerAccessToken}}", "type": "string" }]
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
             },
             "method": "POST",
             "header": [],

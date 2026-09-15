@@ -12,6 +12,8 @@ import {
 import { SignersService } from './signers.service.js';
 import { UsersModule } from '../users/users.module.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { FinalArtifactsModule } from '../final-artifacts/final-artifacts.module.js';
+import { HashingModule } from '../hashing/hashing.module.js';
 
 @Module({
   imports: [
@@ -19,6 +21,8 @@ import { AuthModule } from '../auth/auth.module.js';
     JwtModule.register({}),
     UsersModule,
     AuthModule,
+    HashingModule,
+    FinalArtifactsModule,
   ],
   controllers: [
     ContractSignersController,

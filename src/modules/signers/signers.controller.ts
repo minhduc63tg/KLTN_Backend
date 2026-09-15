@@ -11,10 +11,12 @@ import {
   ParseFilePipe,
   ParseUUIDPipe,
   Post,
+  Req,
   UploadedFile,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
+import type { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
@@ -36,7 +38,7 @@ import {
   RequestGuestOtpDto,
   VerifyGuestOtpDto,
 } from './dto/guest-otp.dto.js';
-import { GuestSignDocumentDto } from './dto/sign-document.dto.js';
+import { GuestSignDocumentDto, SignDocumentDto } from './dto/sign-document.dto.js';
 import {
   CreateSignerResponseDto,
   InvitationResponseDto,
@@ -149,7 +151,9 @@ export class SignersController {
   }
 
   @Post(':id/invitation')
-  @ApiOperation({ summary: 'Replace the one-time invitation of an owned guest signer' })
+  @ApiOperation({
+    summary: 'Replace the one-time invitation of an owned guest signer',
+  })
   @ApiCreatedResponse({ type: InvitationResponseDto })
   renewInvitation(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -160,35 +164,47 @@ export class SignersController {
 
   @Post(':id/sign')
   @UseInterceptors(FileInterceptor('signature'))
-  @ApiOperation({ summary: 'Sign as the registered account assigned to this signer row' })
+  @ApiOperation({
+    summary: 'Sign as the registered account assigned to this signer row',
+  })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['signature'],
-      properties: { signature: { type: 'string', format: 'binary' } },
+      required: ['signature', 'consent'],
+      properties: {
+        signature: { type: 'string', format: 'binary' },
+        consent: { type: 'boolean', example: true },
+      },
     },
   })
   @ApiOkResponse({ type: SignerResponseDto })
   sign(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SignDocumentDto,
+    @Req() request: Request,
     @UploadedFile(
       new ParseFilePipe({
         validators: [
           new MaxFileSizeValidator({ maxSize: 5 * 1024 * 1024 }),
-          new FileTypeValidator({ fileType: /^image\/(jpeg|png|webp)$/ }),
+          new FileTypeValidator({ fileType: /^image\/(jpeg|png)$/ }),
         ],
       }),
     )
     file: Express.Multer.File,
   ): Promise<SignerResponseDto> {
-    return this.signersService.signAsRegistered(id, user.id, file);
+    return this.signersService.signAsRegistered(id, user.id, dto, file, {
+      ipAddress: request.ip ?? request.socket.remoteAddress ?? null,
+      userAgent: request.get('user-agent') ?? null,
+    });
   }
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Remove a pending signer from an owned draft document' })
+  @ApiOperation({
+    summary: 'Remove a pending signer from an owned draft document',
+  })
   @ApiNoContentResponse()
   async remove(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -205,7 +221,9 @@ export class GuestSigningController {
 
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Request a short-lived OTP using a guest invitation' })
+  @ApiOperation({
+    summary: 'Request a short-lived OTP using a guest invitation',
+  })
   @ApiOkResponse({ type: OtpChallengeResponseDto })
   requestOtp(@Body() dto: RequestGuestOtpDto): Promise<OtpChallengeResponseDto> {
     return this.signersService.requestGuestOtp(dto);
@@ -213,7 +231,9 @@ export class GuestSigningController {
 
   @Post('otp/verify')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify a guest OTP and receive a scoped signing token' })
+  @ApiOperation({
+    summary: 'Verify a guest OTP and receive a scoped signing token',
+  })
   @ApiOkResponse({ type: GuestSigningTokenResponseDto })
   verifyOtp(@Body() dto: VerifyGuestOtpDto): Promise<GuestSigningTokenResponseDto> {
     return this.signersService.verifyGuestOtp(dto);
@@ -222,15 +242,18 @@ export class GuestSigningController {
   @Post('signers/:id/sign')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FileInterceptor('signature'))
-  @ApiOperation({ summary: 'Sign with a verified, narrowly scoped guest token' })
+  @ApiOperation({
+    summary: 'Sign with a verified, narrowly scoped guest token',
+  })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
       type: 'object',
-      required: ['signature', 'guestSigningToken'],
+      required: ['signature', 'guestSigningToken', 'consent'],
       properties: {
         signature: { type: 'string', format: 'binary' },
         guestSigningToken: { type: 'string' },
+        consent: { type: 'boolean', example: true },
       },
     },
   })
@@ -238,16 +261,20 @@ export class GuestSigningController {
   sign(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: GuestSignDocumentDto,
+    @Req() request: Request,
     @UploadedFile(
       new ParseFilePipe({
         validators: [
           new MaxFileSizeValidator({ maxSize: 5 * 1024 * 1024 }),
-          new FileTypeValidator({ fileType: /^image\/(jpeg|png|webp)$/ }),
+          new FileTypeValidator({ fileType: /^image\/(jpeg|png)$/ }),
         ],
       }),
     )
     file: Express.Multer.File,
   ): Promise<SignerResponseDto> {
-    return this.signersService.signAsGuest(id, dto, file);
+    return this.signersService.signAsGuest(id, dto, file, {
+      ipAddress: request.ip ?? request.socket.remoteAddress ?? null,
+      userAgent: request.get('user-agent') ?? null,
+    });
   }
 }

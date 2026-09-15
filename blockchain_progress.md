@@ -1,6 +1,6 @@
 # TIẾN ĐỘ BLOCKCHAIN — HỆ THỐNG QUẢN LÝ HỢP ĐỒNG ĐIỆN TỬ
 
-> Cập nhật: 2026-09-14. Tài liệu này mô tả đúng trạng thái hiện tại của cả
+> Cập nhật: 2026-09-15. Tài liệu này mô tả đúng trạng thái hiện tại của cả
 > `KLTN_25_Backend` và `KLTN-Blockchain`.
 
 ## 1. Mục tiêu và ranh giới
@@ -31,6 +31,7 @@ thể kiểm tra lại toàn bộ chuỗi bằng chứng.
 | Directional Merkle proof                      | Hoàn thành         |
 | Individual Contract Version anchoring         | Hoàn thành         |
 | Individual Appendix anchoring                 | Hoàn thành         |
+| Canonical final PDF hash/evidence anchoring   | Hoàn thành         |
 | Stored/uploaded-file verification             | Hoàn thành         |
 | Public verification code và QR                | Hoàn thành         |
 | Transaction monitor/reconciliation            | Chưa làm           |
@@ -102,7 +103,8 @@ chiếu dữ liệu từ `getBatch()`.
 - `POST /api/v1/blockchain/anchor/appendix` nhận `appendixId` và lấy hash từ PostgreSQL.
 - Chỉ tài liệu đã ký hoặc ở lifecycle hợp lệ mới được anchor.
 - Có kiểm tra ownership và ngăn pending/submitted/confirmed anchor trùng.
-- Tạo `AnchorBatch`, `AnchorItem`, root và proof trong serializable transaction.
+- Mỗi batch mới gồm hai leaf: hash tài liệu nguồn đã đóng băng và hash canonical final signed PDF.
+- Tạo `AnchorBatch`, hai `AnchorItem`, root và proof trong serializable transaction.
 - Lưu trạng thái `PENDING -> SUBMITTED -> CONFIRMED/FAILED`, tx hash, block và gas.
 
 ### Verification
@@ -116,6 +118,11 @@ Appendix:
 
 - `GET /api/v1/blockchain/verify/appendix/:id`.
 - `POST /api/v1/blockchain/verify/appendix/:id/file`.
+
+Canonical final signed artifact:
+
+- `GET /api/v1/blockchain/verify/final-artifact/:id`.
+- `POST /api/v1/blockchain/verify/final-artifact/:id/file`.
 
 Mỗi kết quả tách riêng các kiểm tra:
 
@@ -147,8 +154,13 @@ không kết luận nhầm tài liệu giả.
 
 `AnchorItem` lưu:
 
-- Đúng một target: `contractVersionId` hoặc `appendixId`.
+- Đúng một target: `contractVersionId`, `appendixId` hoặc `finalArtifactId`.
 - Leaf hash, directional Merkle proof và vị trí leaf.
+
+`SigningEvidence` và `FinalSignedArtifact` lưu:
+
+- Hash tài liệu nguồn, hash ảnh chữ ký, phương thức xác thực, consent/signing time và request context của từng signer.
+- Final PDF URL/public ID, source hash, deterministic evidence hash, final file hash và format version.
 
 `PublicVerification` lưu:
 
@@ -158,12 +170,12 @@ không kết luận nhầm tài liệu giả.
 
 ## 6. Kiểm chứng hiện tại
 
-Backend tại mốc 2026-09-14:
+Backend tại mốc 2026-09-15:
 
-- Prisma schema/client và mười migrations đã được ghi nhận là current trên Neon.
+- Prisma schema/client và mười một migrations đã được ghi nhận là current trên Neon.
 - Strict TypeScript typecheck: đạt.
-- Unit test: 16 suites, 83 tests đạt.
-- Runtime smoke trước đó đã xác nhận API startup, PostgreSQL connection, QR routes và health endpoint.
+- Unit test: 18 suites, 88 tests đạt.
+- Runtime smoke đã xác nhận API startup, PostgreSQL connection, final-artifact/blockchain routes và health endpoint.
 - `POSTMAN_STAGE_5.postman_collection.json` bao phủ luồng signing, anchor và verification chính.
 
 Repo blockchain hiện có test source cho hai happy-path, nhưng package script và bộ test
@@ -171,18 +183,17 @@ chưa đủ để được xem là quality gate production.
 
 ## 7. Vấn đề cần giải quyết trước production
 
-### 7.1 Canonical final signed artifact
+### 7.1 Canonical final signed artifact — đã hoàn thành mức backend MVP
 
-Hiện blockchain anchor hash của frozen source version. Ảnh chữ ký và `signedAt` được
-lưu riêng; chưa có một PDF cuối cùng chứa toàn bộ chữ ký. Vì vậy hệ thống chưa chứng
-minh toàn vẹn trọn vẹn của “bản cuối mà mọi bên đã ký”.
+- Chữ ký cuối kích hoạt sinh `SIGNED_PDF_V1`; owner có endpoint idempotent để retry.
+- Backend kiểm tra lại bytes/hash tài liệu nguồn và từng ảnh chữ ký trước khi sinh PDF.
+- PDF chứa trang nguồn, signing summary, các trang chữ ký và evidence manifest ổn định.
+- `SigningEvidence` lưu document/signature hash, authorization, consent/signing time và audit context.
+- Final artifact được hash server-side và batch anchor chứa riêng cả source leaf lẫn final-artifact leaf.
+- Có endpoint xác thực hash đã lưu và file final do người dùng upload.
 
-Cần:
-
-1. Sinh final signed PDF sau khi mọi required signer hoàn thành.
-2. Gắn signer identity/role/time và audit evidence theo một format ổn định.
-3. Lưu file bất biến, hash server-side và lưu final hash.
-4. Anchor final hash; không dùng lại source hash để đại diện cho final file.
+Còn thiếu cho production: private/signed delivery, durable finalization retry worker và
+E2E acceptance với Cloudinary/blockchain thật.
 
 ### 7.2 Durable transaction lifecycle
 
@@ -251,7 +262,7 @@ deployment lịch sử thay vì contract address hiện tại trong `.env`.
 Thứ tự dự kiến:
 
 1. [Hoàn thành 2026-09-14] Tách Cloudinary raw/image đúng loại, lưu `filePublicId`, và chuyển Appendix sang multipart upload/hash server-side.
-2. Thiết kế final signed artifact và final hash.
+2. [Hoàn thành 2026-09-15] Canonical final signed PDF, signer evidence, final hash và dual-leaf anchoring.
 3. Tách broadcast khỏi confirmation; thêm monitor/reconciliation và network metadata.
 4. Hoàn thiện/deploy ContractRegistry lên Polygon Amoy.
 5. Implement Fixed Batch qua strategy interface.
@@ -268,7 +279,7 @@ Không bắt đầu Adaptive Batch hoặc AI trước khi hoàn thành:
 
 1. [x] Cloudinary/document storage tách đúng loại file.
 2. [x] Appendix upload/hash server-side.
-3. [ ] Thiết kế canonical final signed artifact.
+3. [x] Thiết kế canonical final signed artifact.
 4. [ ] Durable transaction submission và reconciliation.
 5. [ ] Hardhat repo cleanup, test hardening và access-control decision.
 

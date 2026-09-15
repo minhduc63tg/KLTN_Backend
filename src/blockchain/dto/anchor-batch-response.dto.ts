@@ -18,6 +18,7 @@ interface AnchorBatchRecord {
 export interface AnchorResponseTarget {
   contractVersionId: string | null;
   appendixId: string | null;
+  finalArtifactId: string;
 }
 
 export class AnchorBatchResponseDto {
@@ -33,10 +34,16 @@ export class AnchorBatchResponseDto {
   @ApiProperty({ format: 'uuid', nullable: true })
   appendixId!: string | null;
 
+  @ApiProperty({ format: 'uuid' })
+  finalArtifactId!: string;
+
   @ApiProperty({ example: `0x${'a'.repeat(64)}` })
   merkleRoot!: string;
 
-  @ApiProperty({ enum: AnchoringStrategy, example: AnchoringStrategy.INDIVIDUAL })
+  @ApiProperty({
+    enum: AnchoringStrategy,
+    example: AnchoringStrategy.INDIVIDUAL,
+  })
   strategy!: AnchoringStrategy;
 
   @ApiProperty({ enum: AnchorStatus, example: AnchorStatus.CONFIRMED })
@@ -76,6 +83,7 @@ export class AnchorBatchResponseDto {
       targetType: target.contractVersionId ? 'CONTRACT_VERSION' : 'APPENDIX',
       contractVersionId: target.contractVersionId,
       appendixId: target.appendixId,
+      finalArtifactId: target.finalArtifactId,
       merkleRoot: record.merkleRoot,
       strategy: record.strategy,
       status: record.status,

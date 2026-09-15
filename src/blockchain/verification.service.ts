@@ -9,13 +9,15 @@ import { AnchorStatus } from '../generated/prisma/enums.js';
 import { HashingService } from '../modules/hashing/hashing.service.js';
 import { AppendixVerificationResponseDto } from './dto/appendix-verification-response.dto.js';
 import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
+import { FinalArtifactVerificationResponseDto } from './dto/final-artifact-verification-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 import type { MerkleProofStep } from './types/merkle-proof.type.js';
 
 export type AnchorTargetWhere =
   | { contractVersionId: string; appendixId?: never }
-  | { appendixId: string; contractVersionId?: never };
+  | { appendixId: string; contractVersionId?: never }
+  | { finalArtifactId: string; contractVersionId?: never; appendixId?: never };
 
 export interface AnchorIntegrityChecks {
   uploadedFileMatchesStoredHash: boolean | null;
@@ -77,6 +79,22 @@ export class VerificationService {
   ): Promise<AppendixVerificationResponseDto> {
     const uploadedFileHash = this.hashDocument(fileBuffer);
     return this.verifyAppendixHash(appendixId, ownerId, uploadedFileHash);
+  }
+
+  async verifyFinalArtifact(
+    finalArtifactId: string,
+    ownerId: string,
+  ): Promise<FinalArtifactVerificationResponseDto> {
+    return this.verifyFinalArtifactHash(finalArtifactId, ownerId, null);
+  }
+
+  async verifyFinalArtifactFile(
+    finalArtifactId: string,
+    ownerId: string,
+    fileBuffer: Buffer,
+  ): Promise<FinalArtifactVerificationResponseDto> {
+    const uploadedFileHash = this.hashDocument(fileBuffer);
+    return this.verifyFinalArtifactHash(finalArtifactId, ownerId, uploadedFileHash);
   }
 
   private async verifyContractVersionHash(
@@ -166,6 +184,62 @@ export class VerificationService {
       executor: result.executor,
       checks: {
         uploadedFileMatchesAppendix: result.checks.uploadedFileMatchesStoredHash,
+        fileHashMatchesAnchor: result.checks.fileHashMatchesAnchor,
+        merkleProofValid: result.checks.merkleProofValid,
+        transactionConfirmed: result.checks.transactionConfirmed,
+        onChainRootMatches: result.checks.onChainRootMatches,
+      },
+    };
+  }
+
+  private async verifyFinalArtifactHash(
+    finalArtifactId: string,
+    ownerId: string,
+    uploadedFileHash: string | null,
+  ): Promise<FinalArtifactVerificationResponseDto> {
+    const artifact = await this.prisma.finalSignedArtifact.findFirst({
+      where: {
+        id: finalArtifactId,
+        OR: [
+          { contract: { createdBy: ownerId } },
+          { appendix: { contract: { createdBy: ownerId } } },
+        ],
+      },
+      select: { id: true, contractId: true, appendixId: true, fileHash: true },
+    });
+    if (!artifact) {
+      throw new NotFoundException({
+        message: 'Final signed artifact was not found.',
+        code: 'FINAL_ARTIFACT_NOT_FOUND',
+      });
+    }
+
+    const result = await this.verifyAnchorIntegrity(
+      { finalArtifactId: artifact.id },
+      artifact.fileHash,
+      uploadedFileHash,
+      'No confirmed anchor exists for this final signed artifact.',
+      'FINAL_ARTIFACT_ANCHOR_NOT_FOUND',
+    );
+    const targetType = artifact.contractId ? 'CONTRACT' : 'APPENDIX';
+    const documentId = artifact.contractId ?? artifact.appendixId;
+    if (!documentId) throw new Error('A final artifact must have exactly one document target.');
+
+    return {
+      verified: result.verified,
+      finalArtifactId: artifact.id,
+      targetType,
+      documentId,
+      anchorBatchId: result.anchorBatchId,
+      fileHash: result.fileHash,
+      uploadedFileHash: result.uploadedFileHash,
+      merkleRoot: result.merkleRoot,
+      txHash: result.txHash,
+      chainBatchId: result.chainBatchId,
+      chainTimestamp: result.chainTimestamp,
+      executor: result.executor,
+      checks: {
+        uploadedFileMatchesArtifact: result.checks.uploadedFileMatchesStoredHash,
         fileHashMatchesAnchor: result.checks.fileHashMatchesAnchor,
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,

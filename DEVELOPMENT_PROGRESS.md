@@ -398,7 +398,7 @@ anchoring, verification, and public QR access.
 - Unit tests: 16 suites, 82 tests passed.
 - Renamed the Postman artifact to `POSTMAN_STAGE_5.postman_collection.json` and updated it for registration OTP, multipart version/signature uploads, frozen-version anchoring, Appendix anchoring, authenticated verification, and public QR verification.
 
-## Current System Snapshot — 2026-09-14
+## Current System Snapshot — 2026-09-15
 
 The backend currently supports a complete academic MVP flow:
 
@@ -408,8 +408,9 @@ Registration and email OTP
   -> Partner and Contract CRUD
   -> upload and hash Contract Versions
   -> select and freeze the signing version
-  -> registered/guest signing
-  -> individual blockchain anchoring
+  -> registered/guest signing with immutable signer evidence
+  -> generate and hash the canonical final signed PDF
+  -> anchor the source document and final artifact in one Merkle batch
   -> authenticated or public file verification
   -> frontend QR publication and verification
 ```
@@ -417,28 +418,33 @@ Registration and email OTP
 ### Implemented Capabilities
 
 - NestJS application foundation, strict validation, consistent HTTP errors, Swagger, and health API.
-- Neon PostgreSQL integration through Prisma with ten applied migrations.
+- Neon PostgreSQL integration through Prisma with eleven applied migrations.
 - Registration OTP delivery, login, refresh-token rotation, session revocation, profile, avatar, and admin role management.
 - Owned Partner, Contract, Contract Version, and Appendix workflows with pagination and state rules.
 - Server-side multipart upload and SHA-256 hashing for Contract Versions and Appendices.
 - Contract/Appendix signer management, guest invitations, guest OTP, scoped guest JWT, and registered-account signing.
+- Multipart PNG/JPEG signature capture with explicit consent and immutable evidence containing source-document hash, signature-image hash, authorization method, consent/signing times, request context, and audit event.
+- Canonical `SIGNED_PDF_V1` generation after the last signer, including source pages, a signing summary, signature pages, and an embedded evidence manifest.
+- Server-side rehashing of stored source/signature bytes before finalization and immutable Cloudinary raw storage of the final PDF.
 - Explicit frozen Contract Version selection before contract signing starts.
 - Directional Merkle proofs with local proof verification.
-- Individual anchoring for frozen Contract Versions and signed Appendices.
+- Individual anchoring for frozen Contract Versions and signed Appendices; each new batch includes both the source-document leaf and canonical final-artifact leaf.
+- Owner APIs to generate/read final artifacts and verify either the stored final hash or uploaded final PDF bytes.
 - Database, proof, transaction receipt, event, and `ContractRegistry.getBatch()` cross-checks.
 - Authenticated and public uploaded-file verification.
 - Rotatable public verification codes and frontend QR integration.
 - Stage 5 Postman collection covering the main Stage 1-5 API flow.
-- Current automated baseline: strict typecheck passed; 16 test suites and 83 tests passed.
+- Current automated baseline: strict typecheck/build passed; 18 test suites and 88 tests passed.
 
 ### Known Integrity and Production Gaps
 
 These are tracked work, not completed functionality:
 
-- The system anchors the frozen source version. It does not yet generate, hash, store, and anchor an immutable final PDF containing all completed signatures.
 - Contract Version and Appendix files currently use Cloudinary `raw` delivery and public secure URLs. Private/authenticated document delivery is still pending.
+- Canonical final PDFs are also currently exposed through Cloudinary public secure URLs; authorized/signed delivery is required before production.
 - Legacy Contract Version/Appendix rows created before migration `20260914010000_document_storage_hardening` can have a null `filePublicId`, so automatic storage cleanup applies only to newly uploaded files.
-- Signature evidence currently consists of an image URL and `signedAt`; consent, signer IP/user-agent, signed document hash, signature method, and a durable audit event are not yet captured.
+- Legacy signatures created before migration `20260915010000_final_signed_artifacts` have no immutable evidence and cannot be converted automatically into a trustworthy canonical final artifact.
+- Automatic finalization is best-effort after the final signing transaction; the owner retry endpoint is available, but a durable retry/reconciliation worker is still pending.
 - Blockchain submission waits synchronously for a receipt and does not persist the transaction hash immediately after broadcast.
 - No background transaction monitor/reconciliation worker exists for `SUBMITTED` batches.
 - Anchor history does not yet persist `chainId`, registry address, on-chain batch ID, or required confirmation depth.
@@ -458,9 +464,10 @@ These are tracked work, not completed functionality:
 - [x] Convert Appendix create/update to multipart upload and server-side hashing.
 - [x] Add cleanup/compensation for failed Contract Version, Appendix, and signature writes; remove replaced/deleted Appendix raw files when a `filePublicId` is available.
 - [ ] Extend storage compensation to failed avatar writes and define a retry/reconciliation policy for best-effort Cloudinary deletion failures.
-- [ ] Define a canonical final signed artifact and generate a final signed PDF after all required signers complete.
-- [ ] Persist and anchor the final signed artifact hash while preserving the frozen source version hash.
-- [ ] Record signer evidence: document hash, authorization method, consent timestamp, IP/user-agent, and immutable audit metadata.
+- [x] Define a canonical final signed artifact and generate a final signed PDF after all required signers complete.
+- [x] Persist and anchor the final signed artifact hash while preserving the frozen source version hash.
+- [x] Record signer evidence: document hash, authorization method, consent timestamp, IP/user-agent, and immutable audit metadata.
+- [ ] Add a durable final-artifact generation retry/reconciliation worker and an operational query for failed automatic finalization.
 
 ### 6.2 Reliable Blockchain Operations
 
@@ -490,8 +497,9 @@ These are tracked work, not completed functionality:
 
 ## Current Review Gate
 
-Continue **Stage 6.1 Document Integrity and Storage Hardening** before AI extraction or batching.
-The Cloudinary policy split and Appendix server-side upload/hash slice is complete. The next slice should define the canonical final signed artifact and its signer evidence before implementing final-file anchoring.
+Stage 6.1 core integrity work is complete and ready for review. The next backend slice should be
+**Stage 6.2 Reliable Blockchain Operations**: persist submission/network identity and reconcile
+receipts asynchronously. Private document delivery remains a parallel production-hardening item.
 
 ## Stage 6.1 Slice 1 — Cloudinary and Appendix Upload Hardening
 
@@ -512,3 +520,34 @@ The Cloudinary policy split and Appendix server-side upload/hash slice is comple
 - Backend unit tests: 16 suites, 83 tests passed.
 - Frontend lint, typecheck, production build, and unit tests passed; 48 files and 147 tests passed.
 - Manual Cloudinary upload/download/replacement/delete acceptance remains open and requires configured provider credentials.
+
+## Stage 6.1 Slice 2 — Canonical Final Signed Artifact and Evidence
+
+- [x] Require a PNG/JPEG signature upload and explicit `consent=true` for registered and guest signing.
+- [x] Hash the signature image on the server and persist one immutable `SigningEvidence` row in the same serializable transaction that marks the signer as signed.
+- [x] Bind evidence to the frozen Contract Version or Appendix hash and record account-session/guest-OTP authorization, consent/signing times, IP, user-agent, and an audit event.
+- [x] Re-download and rehash the managed source/signature resources before final PDF generation.
+- [x] Generate canonical `SIGNED_PDF_V1` bytes with source pages, a summary, per-signer evidence pages, visible signatures, and an embedded deterministic evidence manifest.
+- [x] Keep raw IP/user-agent out of the PDF attachment; the manifest contains their request-context hash while the owner-only API can read the database evidence.
+- [x] Upload the final PDF as a Cloudinary raw resource and persist `sourceFileHash`, `evidenceHash`, final `fileHash`, URL, and managed public ID.
+- [x] Generate automatically after the last signer and expose idempotent owner GET/POST recovery endpoints for Contract and Appendix artifacts.
+- [x] Build each new individual anchor batch from two leaves: frozen source/Appendix hash and final signed artifact hash, preserving verification compatibility for the source target.
+- [x] Add authenticated stored/file verification endpoints for the final artifact.
+- [x] Update Stage 5 Postman signing, generation, anchoring, and final-file verification requests.
+
+### New APIs
+
+- `POST|GET /api/v1/contracts/:contractId/final-artifact`
+- `POST|GET /api/v1/appendices/:appendixId/final-artifact`
+- `GET /api/v1/blockchain/verify/final-artifact/:id`
+- `POST /api/v1/blockchain/verify/final-artifact/:id/file`
+
+### Validation — 2026-09-15
+
+- Prisma schema validation/client generation passed with Prisma 7.10.0.
+- Migration `20260915010000_final_signed_artifacts` was applied successfully to Neon; all 11 migrations are current.
+- Backend strict typecheck and production build passed.
+- Backend unit tests: 18 suites, 88 tests passed.
+- Runtime startup, PostgreSQL connection, new route registration, and `/api/v1/health` smoke test passed.
+- Frontend signing was aligned with signature-file upload and explicit consent; lint/typecheck and 49 files/147 tests passed.
+- End-to-end acceptance with real Cloudinary credentials, a fully signed new document, and a funded blockchain test wallet remains the manual review step.

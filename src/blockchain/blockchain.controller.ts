@@ -27,6 +27,7 @@ import { AnchorBatchResponseDto } from './dto/anchor-batch-response.dto.js';
 import { AnchorAppendixDto } from './dto/anchor-appendix.dto.js';
 import { AnchorContractDto } from './dto/anchor-contract.dto.js';
 import { AppendixVerificationResponseDto } from './dto/appendix-verification-response.dto.js';
+import { FinalArtifactVerificationResponseDto } from './dto/final-artifact-verification-response.dto.js';
 import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
 import { AnchoringService } from './anchoring.service.js';
 import { VerificationService } from './verification.service.js';
@@ -44,7 +45,9 @@ export class BlockchainController {
   ) {}
 
   @Post('anchor')
-  @ApiOperation({ summary: 'Anchor the current account contract frozen signing version' })
+  @ApiOperation({
+    summary: 'Anchor the current account contract frozen signing version',
+  })
   @ApiCreatedResponse({ type: AnchorBatchResponseDto })
   anchor(
     @CurrentUser() user: AuthenticatedUser,
@@ -54,7 +57,9 @@ export class BlockchainController {
   }
 
   @Post('anchor/appendix')
-  @ApiOperation({ summary: 'Anchor an owned signed appendix using its persisted file hash' })
+  @ApiOperation({
+    summary: 'Anchor an owned signed appendix using its persisted file hash',
+  })
   @ApiCreatedResponse({ type: AnchorBatchResponseDto })
   anchorAppendix(
     @CurrentUser() user: AuthenticatedUser,
@@ -64,7 +69,9 @@ export class BlockchainController {
   }
 
   @Get('verify/contract-version/:id')
-  @ApiOperation({ summary: 'Verify an owned frozen contract version against the blockchain' })
+  @ApiOperation({
+    summary: 'Verify an owned frozen contract version against the blockchain',
+  })
   @ApiOkResponse({ type: ContractVersionVerificationResponseDto })
   verifyContractVersion(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -74,8 +81,14 @@ export class BlockchainController {
   }
 
   @Post('verify/contract-version/:id/file')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 } }))
-  @ApiOperation({ summary: 'Verify an uploaded file against an owned frozen contract version' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Verify an uploaded file against an owned frozen contract version',
+  })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -109,8 +122,14 @@ export class BlockchainController {
   }
 
   @Post('verify/appendix/:id/file')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 } }))
-  @ApiOperation({ summary: 'Verify an uploaded file against an owned appendix' })
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Verify an uploaded file against an owned appendix',
+  })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -131,5 +150,48 @@ export class BlockchainController {
     file: Express.Multer.File,
   ): Promise<AppendixVerificationResponseDto> {
     return this.verificationService.verifyAppendixFile(id, user.id, file.buffer);
+  }
+
+  @Get('verify/final-artifact/:id')
+  @ApiOperation({
+    summary: 'Verify an owned canonical final signed PDF against blockchain',
+  })
+  @ApiOkResponse({ type: FinalArtifactVerificationResponseDto })
+  verifyFinalArtifact(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<FinalArtifactVerificationResponseDto> {
+    return this.verificationService.verifyFinalArtifact(id, user.id);
+  }
+
+  @Post('verify/final-artifact/:id/file')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 50 * 1024 * 1024, files: 1 },
+    }),
+  )
+  @ApiOperation({
+    summary: 'Verify an uploaded final signed PDF against blockchain',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['file'],
+      properties: { file: { type: 'string', format: 'binary' } },
+    },
+  })
+  @ApiOkResponse({ type: FinalArtifactVerificationResponseDto })
+  verifyFinalArtifactFile(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile(
+      new ParseFilePipeBuilder()
+        .addMaxSizeValidator({ maxSize: 50 * 1024 * 1024 })
+        .build({ fileIsRequired: true }),
+    )
+    file: Express.Multer.File,
+  ): Promise<FinalArtifactVerificationResponseDto> {
+    return this.verificationService.verifyFinalArtifactFile(id, user.id, file.buffer);
   }
 }

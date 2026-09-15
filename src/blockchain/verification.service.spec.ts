@@ -12,6 +12,7 @@ describe('VerificationService', () => {
   const contractId = 'a5e53598-ce1c-47b4-9f28-19c7d14d2a55';
   const contractVersionId = '723c9c97-c97d-4b8f-8a38-9d9365b21bc7';
   const appendixId = '9d759a6e-2f79-4a92-a4cf-98471f222609';
+  const finalArtifactId = '5c06a127-d407-492b-a580-f9cf94d1d351';
   const anchorBatchId = 'e701114f-efde-4834-8981-0a638d7fe2fb';
   const fileHash = `0x${'a'.repeat(64)}`;
   const txHash = `0x${'b'.repeat(64)}`;
@@ -19,14 +20,18 @@ describe('VerificationService', () => {
 
   const contractVersionFindFirst = jest.fn();
   const appendixFindFirst = jest.fn();
+  const finalArtifactFindFirst = jest.fn();
   const anchorItemFindFirst = jest.fn();
   const getAnchoredBatch = jest.fn();
   const prisma = {
     contractVersion: { findFirst: contractVersionFindFirst },
     appendix: { findFirst: appendixFindFirst },
+    finalSignedArtifact: { findFirst: finalArtifactFindFirst },
     anchorItem: { findFirst: anchorItemFindFirst },
   } as unknown as PrismaService;
-  const blockchainService = { getAnchoredBatch } as unknown as BlockchainService;
+  const blockchainService = {
+    getAnchoredBatch,
+  } as unknown as BlockchainService;
   const hashingService = new HashingService();
   const service = new VerificationService(
     prisma,
@@ -42,7 +47,17 @@ describe('VerificationService', () => {
       contractId,
       fileHash,
     });
-    appendixFindFirst.mockResolvedValue({ id: appendixId, contractId, fileHash });
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      contractId,
+      fileHash,
+    });
+    finalArtifactFindFirst.mockResolvedValue({
+      id: finalArtifactId,
+      contractId,
+      appendixId: null,
+      fileHash,
+    });
     anchorItemFindFirst.mockResolvedValue({
       leafHash: fileHash,
       merkleProof: [],
@@ -176,7 +191,11 @@ describe('VerificationService', () => {
   it('hashes uploaded appendix bytes and verifies them against the anchor', async () => {
     const fileBuffer = Buffer.from('%PDF-1.7 signed appendix');
     const uploadedFileHash = hashingService.hashBuffer(fileBuffer);
-    appendixFindFirst.mockResolvedValue({ id: appendixId, contractId, fileHash: uploadedFileHash });
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      contractId,
+      fileHash: uploadedFileHash,
+    });
     anchorItemFindFirst.mockResolvedValue({
       leafHash: uploadedFileHash,
       merkleProof: [],
@@ -218,6 +237,38 @@ describe('VerificationService', () => {
     expect(getAnchoredBatch).not.toHaveBeenCalled();
   });
 
+  it('verifies the canonical final signed PDF through its dedicated anchor item', async () => {
+    const result = await service.verifyFinalArtifact(finalArtifactId, ownerId);
+
+    expect(finalArtifactFindFirst).toHaveBeenCalledWith({
+      where: {
+        id: finalArtifactId,
+        OR: [
+          { contract: { createdBy: ownerId } },
+          { appendix: { contract: { createdBy: ownerId } } },
+        ],
+      },
+      select: { id: true, contractId: true, appendixId: true, fileHash: true },
+    });
+    expect(anchorItemFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          finalArtifactId,
+          batch: { status: AnchorStatus.CONFIRMED },
+        },
+      }),
+    );
+    expect(result).toEqual(
+      expect.objectContaining({
+        verified: true,
+        finalArtifactId,
+        targetType: 'CONTRACT',
+        documentId: contractId,
+        checks: expect.objectContaining({ uploadedFileMatchesArtifact: null }),
+      }),
+    );
+  });
+
   it('rejects an appendix without a confirmed anchor', async () => {
     anchorItemFindFirst.mockResolvedValue(null);
 
@@ -235,7 +286,9 @@ describe('VerificationService', () => {
         Buffer.from('plain text is not a supported document'),
       ),
     ).rejects.toMatchObject({
-      response: expect.objectContaining({ code: 'DOCUMENT_FILE_TYPE_UNSUPPORTED' }),
+      response: expect.objectContaining({
+        code: 'DOCUMENT_FILE_TYPE_UNSUPPORTED',
+      }),
     });
     expect(contractVersionFindFirst).not.toHaveBeenCalled();
   });
@@ -254,7 +307,9 @@ describe('VerificationService', () => {
     anchorItemFindFirst.mockResolvedValue(null);
 
     await expect(service.verifyContractVersion(contractVersionId, ownerId)).rejects.toMatchObject({
-      response: expect.objectContaining({ code: 'CONTRACT_VERSION_ANCHOR_NOT_FOUND' }),
+      response: expect.objectContaining({
+        code: 'CONTRACT_VERSION_ANCHOR_NOT_FOUND',
+      }),
     });
     expect(getAnchoredBatch).not.toHaveBeenCalled();
   });

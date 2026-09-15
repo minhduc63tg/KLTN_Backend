@@ -52,6 +52,33 @@ File hashes must use this canonical form:
 
 Contract and appendix mutations are currently limited to `DRAFT` records. Later signing modules will own business status transitions.
 
+## Signing Evidence and Final Artifacts
+
+Registered and guest signing endpoints accept `multipart/form-data` with a PNG/JPEG
+`signature` file and explicit `consent=true`. The backend hashes the signature bytes and
+atomically records evidence bound to the frozen source-document hash. Guest authorization
+continues to require the scoped OTP signing token.
+
+After the final signer completes, the backend generates a canonical `SIGNED_PDF_V1`, hashes
+and uploads it, and stores its immutable metadata. Owners can read or retry generation through:
+
+```text
+POST|GET /api/v1/contracts/:contractId/final-artifact
+POST|GET /api/v1/appendices/:appendixId/final-artifact
+```
+
+New Contract/Appendix anchor batches contain two Merkle leaves: the frozen source hash and the
+final signed artifact hash. The final artifact can be verified through:
+
+```text
+GET  /api/v1/blockchain/verify/final-artifact/:id
+POST /api/v1/blockchain/verify/final-artifact/:id/file
+```
+
+The POST verification route accepts the candidate file as multipart field `file`. Stored raw
+documents and final artifacts currently use Cloudinary public secure URLs; replace this with
+authorized/signed delivery before production.
+
 ## Quality Checks
 
 ```powershell
@@ -69,6 +96,6 @@ npm.cmd test -- --runInBand
 - Prefer `sslmode=verify-full` in both URLs so hostname and certificate verification remain explicit across future `pg` releases.
 - Never commit `.env`, credentials, private keys, or provider secrets.
 
-The initial migration includes custom PostgreSQL checks for positive version numbers, exactly one anchor target, and non-negative counters/positions.
+The migrations include custom PostgreSQL checks for positive version numbers, exactly one anchor target, exactly one final-artifact document target, and non-negative counters/positions.
 
 See `DEVELOPMENT_PROGRESS.md` for the staged implementation plan and current review gate.
