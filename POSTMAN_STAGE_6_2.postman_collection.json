@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "3b56f129-3a7d-4ea7-a92e-f476ee2d9ce4",
-    "name": "KLTN Backend - Stage 5 Signing, Blockchain and Public Verification",
-    "description": "Stage 5 end-to-end collection. Configure Neon, Cloudinary, Resend and blockchain first. Set four unique real email variables. Paste registration OTPs from email into the collection variables before verification. Existing verified accounts may skip registration and use login. Select the same document for hashing, upload and verification, plus a signature image for signing. Run requests in numeric order.",
+    "name": "KLTN Backend - Stage 6.2 Reliable Blockchain Reconciliation",
+    "description": "Stage 1-6.2 end-to-end collection. Anchor requests now return 202 SUBMITTED immediately after broadcast. Repeat each anchor-status request until CONFIRMED before continuing to blockchain verification. Configure Neon, Cloudinary, Resend and blockchain first, then run requests in numeric order.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -785,13 +785,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Contract anchored - 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Contract broadcast accepted - 202', function () { pm.response.to.have.status(202); });",
                   "const body = pm.response.json();",
                   "pm.expect(body.targetType).to.eql('CONTRACT_VERSION');",
                   "pm.expect(body.contractVersionId).to.eql(pm.collectionVariables.get('contractVersionId'));",
                   "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('contractFinalArtifactId'));",
                   "pm.expect(body.itemCount).to.eql(2);",
-                  "pm.expect(body.status).to.eql('CONFIRMED');",
+                  "pm.expect(body.status).to.eql('SUBMITTED');",
+                  "pm.expect(body.txHash).to.match(/^0x[0-9a-fA-F]{64}$/);",
+                  "pm.expect(body.chainId).to.be.a('string');",
+                  "pm.expect(body.contractAddress).to.match(/^0x[0-9a-fA-F]{40}$/);",
                   "pm.collectionVariables.set('contractAnchorBatchId', body.id);",
                   "pm.collectionVariables.set('contractTxHash', body.txHash);"
                 ]
@@ -819,7 +822,42 @@
           }
         },
         {
-          "name": "21A - Verify stored final signed PDF",
+          "name": "21A - Poll Contract anchor status - REPEAT UNTIL CONFIRMED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Anchor status fetched - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.id).to.eql(pm.collectionVariables.get('contractAnchorBatchId'));",
+                  "pm.expect(['SUBMITTED', 'CONFIRMED', 'FAILED']).to.include(body.status);",
+                  "if (body.status !== 'CONFIRMED') { console.warn('Repeat this request before continuing. Current status: ' + body.status); }",
+                  "if (body.status === 'CONFIRMED') { pm.expect(body.observedConfirmations).to.be.at.least(body.requiredConfirmations); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/anchors/{{contractAnchorBatchId}}",
+            "description": "Repeat manually until status is CONFIRMED. RPC errors remain SUBMITTED and are retried by the backend worker."
+          }
+        },
+        {
+          "name": "21B - Verify stored final signed PDF",
           "event": [
             {
               "listen": "test",
@@ -1326,13 +1364,15 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('Appendix anchored - 201', function () { pm.response.to.have.status(201); });",
+                  "pm.test('Appendix broadcast accepted - 202', function () { pm.response.to.have.status(202); });",
                   "const body = pm.response.json();",
                   "pm.expect(body.targetType).to.eql('APPENDIX');",
                   "pm.expect(body.appendixId).to.eql(pm.collectionVariables.get('appendixId'));",
                   "pm.expect(body.finalArtifactId).to.eql(pm.collectionVariables.get('appendixFinalArtifactId'));",
                   "pm.expect(body.itemCount).to.eql(2);",
-                  "pm.expect(body.status).to.eql('CONFIRMED');",
+                  "pm.expect(body.status).to.eql('SUBMITTED');",
+                  "pm.expect(body.txHash).to.match(/^0x[0-9a-fA-F]{64}$/);",
+                  "pm.expect(body.chainId).to.be.a('string');",
                   "pm.collectionVariables.set('appendixAnchorBatchId', body.id);",
                   "pm.collectionVariables.set('appendixTxHash', body.txHash);"
                 ]
@@ -1360,7 +1400,42 @@
           }
         },
         {
-          "name": "09A - Verify stored Appendix final signed PDF",
+          "name": "09A - Poll Appendix anchor status - REPEAT UNTIL CONFIRMED",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Appendix anchor status fetched - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.id).to.eql(pm.collectionVariables.get('appendixAnchorBatchId'));",
+                  "pm.expect(['SUBMITTED', 'CONFIRMED', 'FAILED']).to.include(body.status);",
+                  "if (body.status !== 'CONFIRMED') { console.warn('Repeat this request before continuing. Current status: ' + body.status); }",
+                  "if (body.status === 'CONFIRMED') { pm.expect(body.observedConfirmations).to.be.at.least(body.requiredConfirmations); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "{{baseUrl}}/blockchain/anchors/{{appendixAnchorBatchId}}",
+            "description": "Repeat manually until status is CONFIRMED before running verification requests."
+          }
+        },
+        {
+          "name": "09B - Verify stored Appendix final signed PDF",
           "event": [
             {
               "listen": "test",

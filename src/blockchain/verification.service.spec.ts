@@ -61,7 +61,13 @@ describe('VerificationService', () => {
     anchorItemFindFirst.mockResolvedValue({
       leafHash: fileHash,
       merkleProof: [],
-      batch: { id: anchorBatchId, merkleRoot: fileHash, txHash },
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: fileHash,
+        txHash,
+        chainId: null,
+        contractAddress: null,
+      },
     });
     getAnchoredBatch.mockResolvedValue({
       batchId: 7n,
@@ -89,7 +95,10 @@ describe('VerificationService', () => {
         },
       }),
     );
-    expect(getAnchoredBatch).toHaveBeenCalledWith(txHash);
+    expect(getAnchoredBatch).toHaveBeenCalledWith(txHash, {
+      chainId: null,
+      contractAddress: null,
+    });
     expect(result).toEqual({
       verified: true,
       contractId,
@@ -123,7 +132,13 @@ describe('VerificationService', () => {
     anchorItemFindFirst.mockResolvedValue({
       leafHash: uploadedFileHash,
       merkleProof: [],
-      batch: { id: anchorBatchId, merkleRoot: uploadedFileHash, txHash },
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: uploadedFileHash,
+        txHash,
+        chainId: null,
+        contractAddress: null,
+      },
     });
     getAnchoredBatch.mockResolvedValue({
       batchId: 7n,
@@ -199,7 +214,13 @@ describe('VerificationService', () => {
     anchorItemFindFirst.mockResolvedValue({
       leafHash: uploadedFileHash,
       merkleProof: [],
-      batch: { id: anchorBatchId, merkleRoot: uploadedFileHash, txHash },
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: uploadedFileHash,
+        txHash,
+        chainId: null,
+        contractAddress: null,
+      },
     });
     getAnchoredBatch.mockResolvedValue({
       batchId: 7n,
@@ -318,7 +339,13 @@ describe('VerificationService', () => {
     anchorItemFindFirst.mockResolvedValue({
       leafHash: fileHash,
       merkleProof: [{ hash: fileHash, position: 'above' }],
-      batch: { id: anchorBatchId, merkleRoot: fileHash, txHash },
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: fileHash,
+        txHash,
+        chainId: null,
+        contractAddress: null,
+      },
     });
 
     const result = await service.verifyContractVersion(contractVersionId, ownerId);

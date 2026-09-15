@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseFilePipeBuilder,
   ParseUUIDPipe,
@@ -13,9 +15,9 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   ApiBearerAuth,
+  ApiAcceptedResponse,
   ApiBody,
   ApiConsumes,
-  ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -45,10 +47,11 @@ export class BlockchainController {
   ) {}
 
   @Post('anchor')
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Anchor the current account contract frozen signing version',
   })
-  @ApiCreatedResponse({ type: AnchorBatchResponseDto })
+  @ApiAcceptedResponse({ type: AnchorBatchResponseDto })
   anchor(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: AnchorContractDto,
@@ -57,15 +60,28 @@ export class BlockchainController {
   }
 
   @Post('anchor/appendix')
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({
     summary: 'Anchor an owned signed appendix using its persisted file hash',
   })
-  @ApiCreatedResponse({ type: AnchorBatchResponseDto })
+  @ApiAcceptedResponse({ type: AnchorBatchResponseDto })
   anchorAppendix(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: AnchorAppendixDto,
   ): Promise<AnchorBatchResponseDto> {
     return this.anchoringService.anchorAppendix(dto.appendixId, user.id);
+  }
+
+  @Get('anchors/:id')
+  @ApiOperation({
+    summary: 'Get reconciliation status for an owned anchor batch',
+  })
+  @ApiOkResponse({ type: AnchorBatchResponseDto })
+  getAnchorBatch(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AnchorBatchResponseDto> {
+    return this.anchoringService.getOwnedBatch(id, user.id);
   }
 
   @Get('verify/contract-version/:id')

@@ -79,6 +79,34 @@ The POST verification route accepts the candidate file as multipart field `file`
 documents and final artifacts currently use Cloudinary public secure URLs; replace this with
 authorized/signed delivery before production.
 
+## Reliable Blockchain Submission
+
+Contract and Appendix anchor requests broadcast once, persist the transaction hash and deployment
+identity, then return HTTP `202` with status `SUBMITTED`. They no longer wait synchronously for the
+transaction receipt. Read the owner-scoped status endpoint until it reaches `CONFIRMED` or `FAILED`:
+
+```text
+GET /api/v1/blockchain/anchors/:batchId
+```
+
+A background worker claims due batches with an expiring database lease, observes receipts, retries
+transient RPC failures with backoff, and records block data, confirmations, on-chain batch ID, or a
+terminal failure. Configure the integration as one complete group:
+
+```text
+BLOCKCHAIN_RPC_URL
+BLOCKCHAIN_PRIVATE_KEY
+CONTRACT_ADDRESS
+BLOCKCHAIN_NETWORK_KEY
+BLOCKCHAIN_CHAIN_ID
+BLOCKCHAIN_DEPLOYMENT_ID
+BLOCKCHAIN_REQUIRED_CONFIRMATIONS
+```
+
+The interval, batch size, lease, retry delay, and enable switch are documented in `.env.example`.
+Use a dedicated non-production wallet for local/testnet work. The current nonce manager is scoped to
+one API process; a multi-instance production deployment requires distributed nonce coordination.
+
 ## Quality Checks
 
 ```powershell
@@ -96,6 +124,6 @@ npm.cmd test -- --runInBand
 - Prefer `sslmode=verify-full` in both URLs so hostname and certificate verification remain explicit across future `pg` releases.
 - Never commit `.env`, credentials, private keys, or provider secrets.
 
-The migrations include custom PostgreSQL checks for positive version numbers, exactly one anchor target, exactly one final-artifact document target, and non-negative counters/positions.
+The migrations include custom PostgreSQL checks for positive version numbers, exactly one anchor target, exactly one final-artifact document target, non-negative counters/positions/confirmation values, and valid persisted EVM transaction/deployment metadata.
 
 See `DEVELOPMENT_PROGRESS.md` for the staged implementation plan and current review gate.

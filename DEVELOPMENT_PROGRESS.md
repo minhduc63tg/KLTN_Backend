@@ -418,7 +418,7 @@ Registration and email OTP
 ### Implemented Capabilities
 
 - NestJS application foundation, strict validation, consistent HTTP errors, Swagger, and health API.
-- Neon PostgreSQL integration through Prisma with eleven applied migrations.
+- Neon PostgreSQL integration through Prisma with twelve applied migrations.
 - Registration OTP delivery, login, refresh-token rotation, session revocation, profile, avatar, and admin role management.
 - Owned Partner, Contract, Contract Version, and Appendix workflows with pagination and state rules.
 - Server-side multipart upload and SHA-256 hashing for Contract Versions and Appendices.
@@ -433,8 +433,11 @@ Registration and email OTP
 - Database, proof, transaction receipt, event, and `ContractRegistry.getBatch()` cross-checks.
 - Authenticated and public uploaded-file verification.
 - Rotatable public verification codes and frontend QR integration.
-- Stage 5 Postman collection covering the main Stage 1-5 API flow.
-- Current automated baseline: strict typecheck/build passed; 18 test suites and 88 tests passed.
+- Asynchronous blockchain submission: return `202 SUBMITTED` immediately after persisting the broadcast transaction hash and deployment identity.
+- Leased background reconciliation with confirmation-depth tracking, exponential retry, restart recovery, and terminal integrity/revert detection.
+- Owner-scoped anchor-status API and frontend polling until `CONFIRMED` or `FAILED`.
+- `POSTMAN_STAGE_6_2.postman_collection.json` covering signing, asynchronous anchoring, status polling, and verification.
+- Current automated baseline: strict typecheck/build passed; 19 test suites and 102 tests passed.
 
 ### Known Integrity and Production Gaps
 
@@ -445,9 +448,10 @@ These are tracked work, not completed functionality:
 - Legacy Contract Version/Appendix rows created before migration `20260914010000_document_storage_hardening` can have a null `filePublicId`, so automatic storage cleanup applies only to newly uploaded files.
 - Legacy signatures created before migration `20260915010000_final_signed_artifacts` have no immutable evidence and cannot be converted automatically into a trustworthy canonical final artifact.
 - Automatic finalization is best-effort after the final signing transaction; the owner retry endpoint is available, but a durable retry/reconciliation worker is still pending.
-- Blockchain submission waits synchronously for a receipt and does not persist the transaction hash immediately after broadcast.
-- No background transaction monitor/reconciliation worker exists for `SUBMITTED` batches.
-- Anchor history does not yet persist `chainId`, registry address, on-chain batch ID, or required confirmation depth.
+- A rare database outage after a successful broadcast can still outlast the three immediate persistence attempts; eliminating that cross-system gap requires a durable signed-transaction/outbox design.
+- `NonceManager` coordinates submissions only inside one API process. Multi-instance deployment still needs a distributed wallet/nonce allocator or a dedicated transaction broadcaster.
+- Reconciliation handles pending receipts, RPC errors, restarts, confirmation depth, reverted transactions, and event/storage mismatches. Dropped/replaced transactions and post-confirmation reorg audits still need an explicit policy.
+- Historical verification currently assumes one configured RPC can serve each stored `chainId`; multi-network operation needs a provider registry keyed by network/deployment.
 - Only the `INDIVIDUAL` strategy is implemented; fixed and adaptive batching remain pending.
 - Reminder and AuditLog tables exist, but reminder delivery, notifications, audit services, and related APIs are not implemented.
 - Contract/Appendix lifecycle operations for active, expiry, cancellation, archival, decline, and signing order are incomplete.
@@ -471,10 +475,11 @@ These are tracked work, not completed functionality:
 
 ### 6.2 Reliable Blockchain Operations
 
-- [ ] Persist `txHash` immediately after transaction broadcast.
-- [ ] Add chain/network metadata and confirmation-depth fields to `AnchorBatch`.
-- [ ] Add a transaction monitor that reconciles `SUBMITTED` batches and handles RPC timeouts/reorgs safely.
-- [ ] Add idempotent retry and wallet nonce coordination.
+- [x] Persist `txHash` immediately after transaction broadcast and return `202 SUBMITTED` without waiting for mining.
+- [x] Add chain/network/deployment, wallet nonce, receipt, on-chain batch ID, and confirmation-depth fields to `AnchorBatch`.
+- [x] Add a leased background monitor that reconciles `SUBMITTED` batches after RPC timeouts or application restarts.
+- [x] Add idempotent persistence retry, worker claim leases, exponential retry, and single-process wallet nonce coordination.
+- [ ] Add distributed nonce coordination, dropped/replaced transaction recovery, and post-confirmation reorg auditing for multi-instance production.
 - [ ] Add explorer URL metadata without making the frontend depend directly on blockchain RPC.
 - [ ] Implement Fixed Batch behind an anchoring-strategy interface.
 - [ ] Implement Adaptive Batch only after Fixed Batch metrics and behavior are stable.
@@ -497,9 +502,10 @@ These are tracked work, not completed functionality:
 
 ## Current Review Gate
 
-Stage 6.1 core integrity work is complete and ready for review. The next backend slice should be
-**Stage 6.2 Reliable Blockchain Operations**: persist submission/network identity and reconcile
-receipts asynchronously. Private document delivery remains a parallel production-hardening item.
+Stage 6.2 core reliable-submission flow is complete and ready for review. The next integration
+gate is a real Polygon Amoy run covering broadcast, restart recovery, confirmation polling, and
+verification against a versioned ContractRegistry deployment. Private document delivery remains
+a parallel production-hardening item.
 
 ## Stage 6.1 Slice 1 — Cloudinary and Appendix Upload Hardening
 
@@ -551,3 +557,26 @@ receipts asynchronously. Private document delivery remains a parallel production
 - Runtime startup, PostgreSQL connection, new route registration, and `/api/v1/health` smoke test passed.
 - Frontend signing was aligned with signature-file upload and explicit consent; lint/typecheck and 49 files/147 tests passed.
 - End-to-end acceptance with real Cloudinary credentials, a fully signed new document, and a funded blockchain test wallet remains the manual review step.
+
+## Stage 6.2 — Reliable Blockchain Submission and Reconciliation
+
+- [x] Split transaction broadcast from receipt confirmation; anchor endpoints now return HTTP `202` with a persisted `SUBMITTED` batch.
+- [x] Persist `txHash`, wallet nonce, network key, chain ID, registry address, deployment ID, executor, broadcast time, and required confirmations immediately after broadcast.
+- [x] Retry the immediate idempotent database update three times without rebroadcasting the transaction.
+- [x] Reconcile due `SUBMITTED` batches in the background with database claim tokens and expiring leases so concurrent workers cannot normally process the same row.
+- [x] Track receipt block/hash/gas, observed confirmation depth, on-chain batch ID, attempts, retry schedule, and terminal failure details.
+- [x] Validate the receipt event, Merkle root, executor, and `ContractRegistry.getBatch()` storage before marking a batch `CONFIRMED`.
+- [x] Keep transient RPC errors as retryable `SUBMITTED` state with exponential backoff; mark reverts and integrity mismatches `FAILED`.
+- [x] Add owner-scoped `GET /api/v1/blockchain/anchors/:id` and frontend polling for terminal status.
+- [x] Make historical verification use the stored chain ID and registry address rather than silently trusting the current address.
+- [x] Update environment validation/example and Postman flows for asynchronous anchoring.
+
+### Validation — 2026-09-15
+
+- Prisma schema validation/client generation passed with Prisma 7.10.0.
+- Migration `20260915020000_reliable_anchor_reconciliation` was applied successfully to Neon; all 12 migrations are current.
+- Backend strict typecheck, production build, and runtime startup/health smoke test passed.
+- Backend unit tests: 19 suites, 102 tests passed.
+- Frontend lint/typecheck and unit tests passed; 49 files and 148 tests passed.
+- The worker was observed starting on the configured interval, and the status route was registered successfully.
+- A real funded-network acceptance test remains open; use a non-production wallet and wait until `observedConfirmations >= requiredConfirmations` before verification.

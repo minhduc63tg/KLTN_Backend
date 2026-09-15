@@ -10,15 +10,31 @@ interface AnchorBatchRecord {
   itemCount: number;
   gasUsed: bigint | null;
   blockNumber: bigint | null;
+  networkKey: string | null;
+  chainId: bigint | null;
+  contractAddress: string | null;
+  deploymentId: string | null;
+  executorAddress: string | null;
+  walletNonce: bigint | null;
+  onChainBatchId: bigint | null;
+  requiredConfirmations: number;
+  observedConfirmations: number;
+  blockHash: string | null;
+  failureCode: string | null;
+  errorMessage: string | null;
+  reconciliationAttempts: number;
   createdAt: Date;
+  broadcastAt: Date | null;
   submittedAt: Date | null;
+  lastCheckedAt: Date | null;
+  nextCheckAt: Date | null;
   confirmedAt: Date | null;
 }
 
 export interface AnchorResponseTarget {
   contractVersionId: string | null;
   appendixId: string | null;
-  finalArtifactId: string;
+  finalArtifactId: string | null;
 }
 
 export class AnchorBatchResponseDto {
@@ -34,8 +50,8 @@ export class AnchorBatchResponseDto {
   @ApiProperty({ format: 'uuid', nullable: true })
   appendixId!: string | null;
 
-  @ApiProperty({ format: 'uuid' })
-  finalArtifactId!: string;
+  @ApiProperty({ format: 'uuid', nullable: true })
+  finalArtifactId!: string | null;
 
   @ApiProperty({ example: `0x${'a'.repeat(64)}` })
   merkleRoot!: string;
@@ -46,10 +62,10 @@ export class AnchorBatchResponseDto {
   })
   strategy!: AnchoringStrategy;
 
-  @ApiProperty({ enum: AnchorStatus, example: AnchorStatus.CONFIRMED })
+  @ApiProperty({ enum: AnchorStatus, example: AnchorStatus.SUBMITTED })
   status!: AnchorStatus;
 
-  @ApiProperty({ example: 1 })
+  @ApiProperty({ example: 2 })
   itemCount!: number;
 
   @ApiProperty({ nullable: true, example: `0x${'b'.repeat(64)}` })
@@ -61,11 +77,65 @@ export class AnchorBatchResponseDto {
   @ApiProperty({ nullable: true, example: '42' })
   blockNumber!: string | null;
 
+  @ApiProperty({ nullable: true, example: 'polygon-amoy' })
+  networkKey!: string | null;
+
+  @ApiProperty({ nullable: true, example: '80002' })
+  chainId!: string | null;
+
+  @ApiProperty({
+    nullable: true,
+    example: '0x0000000000000000000000000000000000000010',
+  })
+  contractAddress!: string | null;
+
+  @ApiProperty({ nullable: true, example: 'contract-registry-v1' })
+  deploymentId!: string | null;
+
+  @ApiProperty({
+    nullable: true,
+    example: '0x0000000000000000000000000000000000000001',
+  })
+  executorAddress!: string | null;
+
+  @ApiProperty({ nullable: true, example: '7' })
+  walletNonce!: string | null;
+
+  @ApiProperty({ nullable: true, example: '12' })
+  onChainBatchId!: string | null;
+
+  @ApiProperty({ example: 3 })
+  requiredConfirmations!: number;
+
+  @ApiProperty({ example: 1 })
+  observedConfirmations!: number;
+
+  @ApiProperty({ nullable: true, example: `0x${'c'.repeat(64)}` })
+  blockHash!: string | null;
+
+  @ApiProperty({ nullable: true, example: null })
+  failureCode!: string | null;
+
+  @ApiProperty({ nullable: true, example: null })
+  errorMessage!: string | null;
+
+  @ApiProperty({ example: 0 })
+  reconciliationAttempts!: number;
+
   @ApiProperty({ format: 'date-time' })
   createdAt!: Date;
 
   @ApiProperty({ format: 'date-time', nullable: true })
+  broadcastAt!: Date | null;
+
+  @ApiProperty({ format: 'date-time', nullable: true })
   submittedAt!: Date | null;
+
+  @ApiProperty({ format: 'date-time', nullable: true })
+  lastCheckedAt!: Date | null;
+
+  @ApiProperty({ format: 'date-time', nullable: true })
+  nextCheckAt!: Date | null;
 
   @ApiProperty({ format: 'date-time', nullable: true })
   confirmedAt!: Date | null;
@@ -91,8 +161,24 @@ export class AnchorBatchResponseDto {
       txHash: record.txHash,
       gasUsed: record.gasUsed?.toString() ?? null,
       blockNumber: record.blockNumber?.toString() ?? null,
+      networkKey: record.networkKey,
+      chainId: record.chainId?.toString() ?? null,
+      contractAddress: record.contractAddress,
+      deploymentId: record.deploymentId,
+      executorAddress: record.executorAddress,
+      walletNonce: record.walletNonce?.toString() ?? null,
+      onChainBatchId: record.onChainBatchId?.toString() ?? null,
+      requiredConfirmations: record.requiredConfirmations,
+      observedConfirmations: record.observedConfirmations,
+      blockHash: record.blockHash,
+      failureCode: record.failureCode,
+      errorMessage: record.errorMessage,
+      reconciliationAttempts: record.reconciliationAttempts,
       createdAt: record.createdAt,
+      broadcastAt: record.broadcastAt,
       submittedAt: record.submittedAt,
+      lastCheckedAt: record.lastCheckedAt,
+      nextCheckAt: record.nextCheckAt,
       confirmedAt: record.confirmedAt,
     };
   }

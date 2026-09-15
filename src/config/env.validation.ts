@@ -1,6 +1,9 @@
 const REQUIRED_URL_VARIABLES = ['DATABASE_URL'] as const;
 const REQUIRED_SECRET_VARIABLES = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'] as const;
 const JWT_DURATION_PATTERN = /^\d+(ms|s|m|h|d|w|y)$/;
+const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
+const EVM_PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
+const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
 
 function requireNonEmptyString(config: Record<string, unknown>, key: string): string {
   const value = config[key];
@@ -54,6 +57,45 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     throw new Error('CLOUD_NAME, CLOUD_API_KEY, and CLOUD_API_SECRET must be configured together.');
   }
 
+  const blockchainKeys = [
+    'BLOCKCHAIN_RPC_URL',
+    'BLOCKCHAIN_PRIVATE_KEY',
+    'CONTRACT_ADDRESS',
+  ] as const;
+  const blockchainConfigured = blockchainKeys.map(
+    (key) => typeof config[key] === 'string' && config[key].trim() !== '',
+  );
+  if (blockchainConfigured.some(Boolean) && !blockchainConfigured.every(Boolean)) {
+    throw new Error(
+      'BLOCKCHAIN_RPC_URL, BLOCKCHAIN_PRIVATE_KEY, and CONTRACT_ADDRESS must be configured together.',
+    );
+  }
+  const hasBlockchain = blockchainConfigured.every(Boolean);
+  if (hasBlockchain) {
+    const rpcUrl = String(config.BLOCKCHAIN_RPC_URL).trim();
+    try {
+      const parsedUrl = new URL(rpcUrl);
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+        throw new Error();
+      }
+    } catch {
+      throw new Error('Environment variable BLOCKCHAIN_RPC_URL must be a valid HTTP(S) URL.');
+    }
+    if (!EVM_PRIVATE_KEY_PATTERN.test(String(config.BLOCKCHAIN_PRIVATE_KEY).trim())) {
+      throw new Error('Environment variable BLOCKCHAIN_PRIVATE_KEY must be a 32-byte hex key.');
+    }
+    if (!EVM_ADDRESS_PATTERN.test(String(config.CONTRACT_ADDRESS).trim())) {
+      throw new Error('Environment variable CONTRACT_ADDRESS must be an EVM address.');
+    }
+  }
+  if (
+    typeof config.BLOCKCHAIN_CHAIN_ID === 'string' &&
+    config.BLOCKCHAIN_CHAIN_ID.trim() !== '' &&
+    !POSITIVE_INTEGER_PATTERN.test(config.BLOCKCHAIN_CHAIN_ID.trim())
+  ) {
+    throw new Error('Environment variable BLOCKCHAIN_CHAIN_ID must be a positive integer.');
+  }
+
   const durationDefaults = {
     JWT_ACCESS_EXPIRES_IN: '15m',
     JWT_REFRESH_EXPIRES_IN: '30d',
@@ -76,6 +118,27 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     OTP_RESEND_COOLDOWN_SECONDS: { defaultValue: 60, min: 15, max: 300 },
     OTP_MAX_ATTEMPTS: { defaultValue: 5, min: 3, max: 10 },
     SIGNING_INVITATION_TTL_HOURS: { defaultValue: 72, min: 1, max: 720 },
+    BLOCKCHAIN_REQUIRED_CONFIRMATIONS: { defaultValue: 1, min: 1, max: 100 },
+    BLOCKCHAIN_RECONCILIATION_INTERVAL_MS: {
+      defaultValue: 15_000,
+      min: 1_000,
+      max: 300_000,
+    },
+    BLOCKCHAIN_RECONCILIATION_BATCH_SIZE: {
+      defaultValue: 20,
+      min: 1,
+      max: 100,
+    },
+    BLOCKCHAIN_RECONCILIATION_LEASE_MS: {
+      defaultValue: 60_000,
+      min: 5_000,
+      max: 600_000,
+    },
+    BLOCKCHAIN_RECONCILIATION_BASE_DELAY_MS: {
+      defaultValue: 10_000,
+      min: 1_000,
+      max: 300_000,
+    },
   } as const;
   const parsedIntegerSettings: Record<string, number> = {};
   for (const [key, limits] of Object.entries(integerSettings)) {
@@ -92,6 +155,15 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   if (config.NODE_ENV === 'production' && exposeOtp) {
     throw new Error('OTP_EXPOSE_IN_RESPONSE must be false in production.');
   }
+  const reconciliationEnabledValue = String(
+    config.BLOCKCHAIN_RECONCILIATION_ENABLED ?? 'true',
+  ).toLowerCase();
+  if (!['true', 'false'].includes(reconciliationEnabledValue)) {
+    throw new Error(
+      'Environment variable BLOCKCHAIN_RECONCILIATION_ENABLED must be true or false.',
+    );
+  }
+  const reconciliationEnabled = reconciliationEnabledValue === 'true';
 
   return {
     ...config,
@@ -105,6 +177,12 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     ...(hasResendApiKey ? { RESEND_API_KEY: String(resendApiKey).trim() } : {}),
     ...(hasResendDomain ? { RESEND_DOMAIN: String(resendDomain).trim() } : {}),
     OTP_EXPOSE_IN_RESPONSE: exposeOtp,
+    BLOCKCHAIN_RECONCILIATION_ENABLED: reconciliationEnabled,
+    BLOCKCHAIN_NETWORK_KEY: config.BLOCKCHAIN_NETWORK_KEY ?? 'local',
+    BLOCKCHAIN_DEPLOYMENT_ID: config.BLOCKCHAIN_DEPLOYMENT_ID ?? 'contract-registry-v1',
+    ...(typeof config.BLOCKCHAIN_CHAIN_ID === 'string' && config.BLOCKCHAIN_CHAIN_ID.trim() !== ''
+      ? { BLOCKCHAIN_CHAIN_ID: config.BLOCKCHAIN_CHAIN_ID.trim() }
+      : {}),
     ...parsedIntegerSettings,
   };
 }

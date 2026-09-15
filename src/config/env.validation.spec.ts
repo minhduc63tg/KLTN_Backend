@@ -19,6 +19,9 @@ describe('validateEnvironment', () => {
     expect(result.OTP_TTL_SECONDS).toBe(300);
     expect(result.OTP_MAX_ATTEMPTS).toBe(5);
     expect(result.OTP_EXPOSE_IN_RESPONSE).toBe(false);
+    expect(result.BLOCKCHAIN_REQUIRED_CONFIRMATIONS).toBe(1);
+    expect(result.BLOCKCHAIN_RECONCILIATION_INTERVAL_MS).toBe(15_000);
+    expect(result.BLOCKCHAIN_RECONCILIATION_ENABLED).toBe(true);
   });
 
   it('rejects a missing database URL', () => {
@@ -105,5 +108,55 @@ describe('validateEnvironment', () => {
         ...validAuthenticationConfig,
       }),
     ).toThrow('Environment variable OTP_MAX_ATTEMPTS must be an integer from 3 to 10');
+  });
+
+  it('requires all blockchain connection variables together', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        BLOCKCHAIN_RPC_URL: 'http://127.0.0.1:8545',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow(
+      'BLOCKCHAIN_RPC_URL, BLOCKCHAIN_PRIVATE_KEY, and CONTRACT_ADDRESS must be configured together',
+    );
+  });
+
+  it('validates blockchain identity and reconciliation settings', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        BLOCKCHAIN_RPC_URL: 'http://127.0.0.1:8545',
+        BLOCKCHAIN_PRIVATE_KEY: `0x${'a'.repeat(64)}`,
+        CONTRACT_ADDRESS: 'not-an-address',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('CONTRACT_ADDRESS must be an EVM address');
+
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        BLOCKCHAIN_REQUIRED_CONFIRMATIONS: '0',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('BLOCKCHAIN_REQUIRED_CONFIRMATIONS must be an integer from 1 to 100');
+
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        BLOCKCHAIN_RECONCILIATION_ENABLED: 'yes',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('BLOCKCHAIN_RECONCILIATION_ENABLED must be true or false');
+
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        BLOCKCHAIN_RPC_URL: 'ftp://127.0.0.1/registry',
+        BLOCKCHAIN_PRIVATE_KEY: `0x${'a'.repeat(64)}`,
+        CONTRACT_ADDRESS: `0x${'b'.repeat(40)}`,
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('BLOCKCHAIN_RPC_URL must be a valid HTTP(S) URL');
   });
 });

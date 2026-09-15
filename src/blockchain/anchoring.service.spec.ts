@@ -29,7 +29,7 @@ describe('AnchoringService', () => {
   const anchorBatchCreate = jest.fn();
   const anchorBatchUpdate = jest.fn();
   const transaction = jest.fn();
-  const anchorBatch = jest.fn();
+  const broadcastAnchorBatch = jest.fn();
 
   const merkleResult = new MerkleService().buildMerkleRoot([fileHash, finalFileHash]);
   const pendingBatch = {
@@ -41,16 +41,35 @@ describe('AnchoringService', () => {
     itemCount: 2,
     gasUsed: null,
     blockNumber: null,
+    networkKey: null,
+    chainId: null,
+    contractAddress: null,
+    deploymentId: null,
+    executorAddress: null,
+    walletNonce: null,
+    onChainBatchId: null,
+    requiredConfirmations: 1,
+    observedConfirmations: 0,
+    blockHash: null,
+    failureCode: null,
+    errorMessage: null,
+    reconciliationAttempts: 0,
     createdAt: now,
+    broadcastAt: null,
     submittedAt: null,
+    lastCheckedAt: null,
+    nextCheckAt: null,
     confirmedAt: null,
   };
 
   const prisma = {
     anchorBatch: { update: anchorBatchUpdate },
+    anchorItem: { findFirst: anchorItemFindFirst },
     $transaction: transaction,
   } as unknown as PrismaService;
-  const blockchainService = { anchorBatch } as unknown as BlockchainService;
+  const blockchainService = {
+    broadcastAnchorBatch,
+  } as unknown as BlockchainService;
   const service = new AnchoringService(prisma, new MerkleService(), blockchainService);
 
   beforeEach(() => {
@@ -76,10 +95,16 @@ describe('AnchoringService', () => {
         anchorBatch: { create: anchorBatchCreate },
       }),
     );
-    anchorBatch.mockResolvedValue({
+    broadcastAnchorBatch.mockResolvedValue({
       txHash,
-      blockNumber: 42,
-      gasUsed: '12345',
+      walletNonce: 9n,
+      chainId: 80002n,
+      networkKey: 'polygon-amoy',
+      contractAddress: '0x0000000000000000000000000000000000000010',
+      deploymentId: 'contract-registry-v1',
+      executorAddress: '0x0000000000000000000000000000000000000001',
+      requiredConfirmations: 3,
+      broadcastAt: now,
     });
     anchorBatchUpdate.mockImplementation(async ({ data }: { data: Record<string, unknown> }) => ({
       ...pendingBatch,
@@ -119,7 +144,20 @@ describe('AnchoringService', () => {
       },
       select: expect.any(Object),
     });
-    expect(anchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
+    expect(broadcastAnchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
+    expect(anchorBatchUpdate).toHaveBeenCalledWith({
+      where: { id: batchId },
+      data: expect.objectContaining({
+        status: AnchorStatus.SUBMITTED,
+        txHash,
+        chainId: 80002n,
+        walletNonce: 9n,
+        broadcastAt: now,
+        submittedAt: now,
+        nextCheckAt: now,
+      }),
+      select: expect.any(Object),
+    });
     expect(result).toEqual(
       expect.objectContaining({
         id: batchId,
@@ -128,10 +166,12 @@ describe('AnchoringService', () => {
         appendixId: null,
         finalArtifactId,
         merkleRoot: merkleResult.merkleRoot,
-        status: AnchorStatus.CONFIRMED,
+        status: AnchorStatus.SUBMITTED,
         txHash,
-        blockNumber: '42',
-        gasUsed: '12345',
+        chainId: '80002',
+        walletNonce: '9',
+        requiredConfirmations: 3,
+        observedConfirmations: 0,
       }),
     );
   });
@@ -143,7 +183,7 @@ describe('AnchoringService', () => {
       NotFoundException,
     );
     expect(anchorBatchCreate).not.toHaveBeenCalled();
-    expect(anchorBatch).not.toHaveBeenCalled();
+    expect(broadcastAnchorBatch).not.toHaveBeenCalled();
   });
 
   it('rejects a contract before every signer has signed', async () => {
@@ -193,11 +233,11 @@ describe('AnchoringService', () => {
       }),
     });
     expect(anchorBatchCreate).not.toHaveBeenCalled();
-    expect(anchorBatch).not.toHaveBeenCalled();
+    expect(broadcastAnchorBatch).not.toHaveBeenCalled();
   });
 
   it('marks the reserved batch failed when blockchain submission fails', async () => {
-    anchorBatch.mockRejectedValue(new Error('RPC unavailable'));
+    broadcastAnchorBatch.mockRejectedValue(new Error('RPC unavailable'));
 
     await expect(service.anchorContract(contractId, ownerId)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
@@ -206,32 +246,40 @@ describe('AnchoringService', () => {
       where: { id: batchId },
       data: {
         status: AnchorStatus.FAILED,
+        failureCode: 'BLOCKCHAIN_BROADCAST_FAILED',
         errorMessage: 'RPC unavailable',
+        nextCheckAt: null,
       },
       select: expect.any(Object),
     });
   });
 
-  it('keeps a submitted batch reconcilable when confirmation persistence fails', async () => {
-    anchorBatchUpdate
-      .mockResolvedValueOnce({
-        ...pendingBatch,
-        status: AnchorStatus.SUBMITTED,
-      })
-      .mockRejectedValueOnce(new Error('Database unavailable'));
+  it('does not mark a broadcast transaction failed when txHash persistence fails', async () => {
+    anchorBatchUpdate.mockRejectedValue(new Error('Database unavailable'));
 
     await expect(service.anchorContract(contractId, ownerId)).rejects.toMatchObject({
       response: expect.objectContaining({
-        code: 'ANCHOR_CONFIRMATION_PERSIST_FAILED',
+        code: 'ANCHOR_SUBMISSION_PERSIST_FAILED',
       }),
     });
-    expect(anchorBatch).toHaveBeenCalledTimes(1);
-    expect(anchorBatchUpdate).toHaveBeenCalledTimes(2);
+    expect(broadcastAnchorBatch).toHaveBeenCalledTimes(1);
+    expect(anchorBatchUpdate).toHaveBeenCalledTimes(3);
     expect(anchorBatchUpdate).not.toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ status: AnchorStatus.FAILED }),
       }),
     );
+  });
+
+  it('retries an idempotent txHash persistence update after a transient database error', async () => {
+    anchorBatchUpdate.mockRejectedValueOnce(new Error('Temporary database outage'));
+
+    const result = await service.anchorContract(contractId, ownerId);
+
+    expect(result.status).toBe(AnchorStatus.SUBMITTED);
+    expect(result.txHash).toBe(txHash);
+    expect(anchorBatchUpdate).toHaveBeenCalledTimes(2);
+    expect(broadcastAnchorBatch).toHaveBeenCalledTimes(1);
   });
 
   it('anchors the appendix source and canonical final artifact in one batch', async () => {
@@ -281,14 +329,14 @@ describe('AnchoringService', () => {
       },
       select: expect.any(Object),
     });
-    expect(anchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
+    expect(broadcastAnchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
     expect(result).toEqual(
       expect.objectContaining({
         targetType: 'APPENDIX',
         contractVersionId: null,
         appendixId,
         finalArtifactId,
-        status: AnchorStatus.CONFIRMED,
+        status: AnchorStatus.SUBMITTED,
       }),
     );
   });
@@ -316,7 +364,7 @@ describe('AnchoringService', () => {
       NotFoundException,
     );
     expect(anchorBatchCreate).not.toHaveBeenCalled();
-    expect(anchorBatch).not.toHaveBeenCalled();
+    expect(broadcastAnchorBatch).not.toHaveBeenCalled();
   });
 
   it('prevents anchoring an already confirmed appendix again', async () => {
@@ -338,6 +386,48 @@ describe('AnchoringService', () => {
       response: expect.objectContaining({ code: 'APPENDIX_ALREADY_ANCHORED' }),
     });
     expect(anchorBatchCreate).not.toHaveBeenCalled();
-    expect(anchorBatch).not.toHaveBeenCalled();
+    expect(broadcastAnchorBatch).not.toHaveBeenCalled();
+  });
+
+  it('returns the current reconciliation status only through an owned anchor item', async () => {
+    anchorItemFindFirst.mockResolvedValue({
+      batch: {
+        ...pendingBatch,
+        status: AnchorStatus.SUBMITTED,
+        txHash,
+        networkKey: 'polygon-amoy',
+        chainId: 80002n,
+        contractAddress: '0x0000000000000000000000000000000000000010',
+        deploymentId: 'contract-registry-v1',
+        executorAddress: '0x0000000000000000000000000000000000000001',
+        walletNonce: 9n,
+        requiredConfirmations: 3,
+        observedConfirmations: 1,
+        broadcastAt: now,
+        submittedAt: now,
+        nextCheckAt: now,
+        items: [
+          {
+            contractVersionId: signingVersionId,
+            appendixId: null,
+            finalArtifactId: null,
+          },
+          { contractVersionId: null, appendixId: null, finalArtifactId },
+        ],
+      },
+    });
+
+    const result = await service.getOwnedBatch(batchId, ownerId);
+
+    expect(result).toEqual(
+      expect.objectContaining({
+        id: batchId,
+        status: AnchorStatus.SUBMITTED,
+        txHash,
+        chainId: '80002',
+        observedConfirmations: 1,
+        finalArtifactId,
+      }),
+    );
   });
 });

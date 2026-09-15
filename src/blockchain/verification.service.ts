@@ -264,7 +264,13 @@ export class VerificationService {
         leafHash: true,
         merkleProof: true,
         batch: {
-          select: { id: true, merkleRoot: true, txHash: true },
+          select: {
+            id: true,
+            merkleRoot: true,
+            txHash: true,
+            chainId: true,
+            contractAddress: true,
+          },
         },
       },
       orderBy: { batch: { confirmedAt: 'desc' } },
@@ -294,7 +300,10 @@ export class VerificationService {
 
     let onChainBatch;
     try {
-      onChainBatch = await this.blockchainService.getAnchoredBatch(anchorItem.batch.txHash);
+      onChainBatch = await this.blockchainService.getAnchoredBatch(anchorItem.batch.txHash, {
+        chainId: anchorItem.batch.chainId,
+        contractAddress: anchorItem.batch.contractAddress,
+      });
     } catch {
       throw new ServiceUnavailableException({
         message: 'Blockchain verification is temporarily unavailable.',

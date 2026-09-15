@@ -48,8 +48,24 @@ const anchorBatchSelect = {
   itemCount: true,
   gasUsed: true,
   blockNumber: true,
+  networkKey: true,
+  chainId: true,
+  contractAddress: true,
+  deploymentId: true,
+  executorAddress: true,
+  walletNonce: true,
+  onChainBatchId: true,
+  requiredConfirmations: true,
+  observedConfirmations: true,
+  blockHash: true,
+  failureCode: true,
+  errorMessage: true,
+  reconciliationAttempts: true,
   createdAt: true,
+  broadcastAt: true,
   submittedAt: true,
+  lastCheckedAt: true,
+  nextCheckAt: true,
   confirmedAt: true,
 } as const;
 
@@ -76,57 +92,116 @@ export class AnchoringService {
     return this.submitReservation(reservation);
   }
 
-  private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
-    const submittedAt = new Date();
-
-    try {
-      await this.prisma.anchorBatch.update({
-        where: { id: reservation.batch.id },
-        data: { status: AnchorStatus.SUBMITTED, submittedAt },
-        select: anchorBatchSelect,
-      });
-    } catch (error) {
-      await this.markBatchFailed(reservation.batch.id, error);
-      throw new ServiceUnavailableException({
-        message: 'The anchor batch could not be prepared for blockchain submission.',
-        code: 'ANCHOR_SUBMISSION_PREPARATION_FAILED',
-      });
-    }
-
-    let blockchainResult: Awaited<ReturnType<BlockchainService['anchorBatch']>>;
-    try {
-      blockchainResult = await this.blockchainService.anchorBatch(reservation.batch.merkleRoot!);
-    } catch (error) {
-      await this.markBatchFailed(reservation.batch.id, error);
-      throw new ServiceUnavailableException({
-        message: 'The document could not be anchored to the blockchain.',
-        code: 'BLOCKCHAIN_ANCHOR_FAILED',
-      });
-    }
-
-    try {
-      const confirmedBatch = await this.prisma.anchorBatch.update({
-        where: { id: reservation.batch.id },
-        data: {
-          status: AnchorStatus.CONFIRMED,
-          txHash: blockchainResult.txHash,
-          blockNumber: BigInt(blockchainResult.blockNumber),
-          gasUsed: BigInt(blockchainResult.gasUsed),
-          confirmedAt: new Date(),
-          errorMessage: null,
+  async getOwnedBatch(batchId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
+    const ownedItem = await this.prisma.anchorItem.findFirst({
+      where: {
+        batchId,
+        OR: [
+          { contractVersion: { contract: { createdBy: ownerId } } },
+          { appendix: { contract: { createdBy: ownerId } } },
+          { finalArtifact: { contract: { createdBy: ownerId } } },
+          { finalArtifact: { appendix: { contract: { createdBy: ownerId } } } },
+        ],
+      },
+      select: {
+        batch: {
+          select: {
+            ...anchorBatchSelect,
+            items: {
+              select: {
+                contractVersionId: true,
+                appendixId: true,
+                finalArtifactId: true,
+              },
+            },
+          },
         },
-        select: anchorBatchSelect,
-      });
-
-      return AnchorBatchResponseDto.fromRecord(confirmedBatch, reservation.target);
-    } catch {
-      // The transaction may already be final on-chain. Keep the database batch
-      // SUBMITTED so a later reconciliation step cannot accidentally resubmit it.
-      throw new ServiceUnavailableException({
-        message: 'The blockchain anchor succeeded but its confirmation could not be persisted.',
-        code: 'ANCHOR_CONFIRMATION_PERSIST_FAILED',
+      },
+    });
+    if (!ownedItem) {
+      throw new NotFoundException({
+        message: 'Anchor batch was not found.',
+        code: 'ANCHOR_BATCH_NOT_FOUND',
       });
     }
+    const sourceItem = ownedItem.batch.items.find(
+      (item) => item.contractVersionId || item.appendixId,
+    );
+    const finalItem = ownedItem.batch.items.find((item) => item.finalArtifactId);
+    if (!sourceItem) {
+      throw new ConflictException({
+        message: 'The anchor batch target metadata is incomplete.',
+        code: 'ANCHOR_BATCH_TARGET_INCOMPLETE',
+      });
+    }
+    return AnchorBatchResponseDto.fromRecord(ownedItem.batch, {
+      contractVersionId: sourceItem.contractVersionId,
+      appendixId: sourceItem.appendixId,
+      finalArtifactId: finalItem?.finalArtifactId ?? null,
+    });
+  }
+
+  private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
+    let blockchainResult: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>;
+    try {
+      blockchainResult = await this.blockchainService.broadcastAnchorBatch(
+        reservation.batch.merkleRoot!,
+      );
+    } catch (error) {
+      await this.markBatchFailed(reservation.batch.id, 'BLOCKCHAIN_BROADCAST_FAILED', error);
+      throw new ServiceUnavailableException({
+        message: 'The blockchain transaction could not be broadcast.',
+        code: 'BLOCKCHAIN_BROADCAST_FAILED',
+      });
+    }
+
+    try {
+      const submittedBatch = await this.persistBroadcastResult(
+        reservation.batch.id,
+        blockchainResult,
+      );
+      return AnchorBatchResponseDto.fromRecord(submittedBatch, reservation.target);
+    } catch {
+      // Never mark this reservation FAILED: the transaction has already been broadcast.
+      throw new ServiceUnavailableException({
+        message: 'The transaction was broadcast but its hash could not be persisted.',
+        code: 'ANCHOR_SUBMISSION_PERSIST_FAILED',
+      });
+    }
+  }
+
+  private async persistBroadcastResult(
+    batchId: string,
+    result: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>,
+  ): Promise<Prisma.AnchorBatchGetPayload<{ select: typeof anchorBatchSelect }>> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        return await this.prisma.anchorBatch.update({
+          where: { id: batchId },
+          data: {
+            status: AnchorStatus.SUBMITTED,
+            txHash: result.txHash,
+            networkKey: result.networkKey,
+            chainId: result.chainId,
+            contractAddress: result.contractAddress,
+            deploymentId: result.deploymentId,
+            executorAddress: result.executorAddress,
+            walletNonce: result.walletNonce,
+            requiredConfirmations: result.requiredConfirmations,
+            broadcastAt: result.broadcastAt,
+            submittedAt: result.broadcastAt,
+            nextCheckAt: result.broadcastAt,
+            failureCode: null,
+            errorMessage: null,
+          },
+          select: anchorBatchSelect,
+        });
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
   }
 
   private async reserveFrozenSigningVersion(
@@ -403,13 +478,19 @@ export class AnchoringService {
     return message.slice(0, 2_000);
   }
 
-  private async markBatchFailed(batchId: string, error: unknown): Promise<void> {
+  private async markBatchFailed(
+    batchId: string,
+    failureCode: string,
+    error: unknown,
+  ): Promise<void> {
     try {
       await this.prisma.anchorBatch.update({
         where: { id: batchId },
         data: {
           status: AnchorStatus.FAILED,
+          failureCode,
           errorMessage: this.getErrorMessage(error),
+          nextCheckAt: null,
         },
         select: anchorBatchSelect,
       });

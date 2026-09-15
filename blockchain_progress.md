@@ -34,7 +34,7 @@ thể kiểm tra lại toàn bộ chuỗi bằng chứng.
 | Canonical final PDF hash/evidence anchoring   | Hoàn thành         |
 | Stored/uploaded-file verification             | Hoàn thành         |
 | Public verification code và QR                | Hoàn thành         |
-| Transaction monitor/reconciliation            | Chưa làm           |
+| Transaction monitor/reconciliation            | Hoàn thành mức MVP |
 | Fixed Batch                                   | Chưa làm           |
 | Adaptive Batch                                | Chưa làm           |
 | Polygon Amoy deployment                       | Chưa làm           |
@@ -105,7 +105,9 @@ chiếu dữ liệu từ `getBatch()`.
 - Có kiểm tra ownership và ngăn pending/submitted/confirmed anchor trùng.
 - Mỗi batch mới gồm hai leaf: hash tài liệu nguồn đã đóng băng và hash canonical final signed PDF.
 - Tạo `AnchorBatch`, hai `AnchorItem`, root và proof trong serializable transaction.
-- Lưu trạng thái `PENDING -> SUBMITTED -> CONFIRMED/FAILED`, tx hash, block và gas.
+- Broadcast xong sẽ lưu ngay tx hash cùng network/deployment metadata và trả HTTP `202 SUBMITTED`, không giữ request chờ mined receipt.
+- Worker nền dùng claim lease, confirmation depth và exponential backoff để chuyển `SUBMITTED -> CONFIRMED/FAILED`.
+- Owner theo dõi bằng `GET /api/v1/blockchain/anchors/:id`; frontend tự poll đến trạng thái cuối.
 
 ### Verification
 
@@ -149,8 +151,9 @@ không kết luận nhầm tài liệu giả.
 `AnchorBatch` lưu:
 
 - Merkle root, transaction hash, strategy và status.
-- Item count, gas used, block number và error message.
-- Created/submitted/confirmed timestamps.
+- Network key, chain ID, registry/deployment/executor address, wallet nonce và on-chain batch ID.
+- Required/observed confirmations, block hash/number, gas, failure code và error message.
+- Broadcast/check/retry/lease metadata cùng created/submitted/confirmed timestamps.
 
 `AnchorItem` lưu:
 
@@ -172,11 +175,11 @@ không kết luận nhầm tài liệu giả.
 
 Backend tại mốc 2026-09-15:
 
-- Prisma schema/client và mười một migrations đã được ghi nhận là current trên Neon.
+- Prisma schema/client và mười hai migrations đã được ghi nhận là current trên Neon.
 - Strict TypeScript typecheck: đạt.
-- Unit test: 18 suites, 88 tests đạt.
-- Runtime smoke đã xác nhận API startup, PostgreSQL connection, final-artifact/blockchain routes và health endpoint.
-- `POSTMAN_STAGE_5.postman_collection.json` bao phủ luồng signing, anchor và verification chính.
+- Unit test: 19 suites, 102 tests đạt.
+- Runtime smoke đã xác nhận API startup, PostgreSQL connection, worker reconciliation, anchor-status route và health endpoint.
+- `POSTMAN_STAGE_6_2.postman_collection.json` bao phủ `202 SUBMITTED`, poll trạng thái rồi verification.
 
 Repo blockchain hiện có test source cho hai happy-path, nhưng package script và bộ test
 chưa đủ để được xem là quality gate production.
@@ -195,12 +198,9 @@ chưa đủ để được xem là quality gate production.
 Còn thiếu cho production: private/signed delivery, durable finalization retry worker và
 E2E acceptance với Cloudinary/blockchain thật.
 
-### 7.2 Durable transaction lifecycle
+### 7.2 Durable transaction lifecycle — hoàn thành mức backend MVP
 
-Luồng hiện tại đợi `tx.wait()` rồi mới lưu tx hash. Nếu RPC ngắt sau broadcast, chain có
-thể đã nhận transaction nhưng database không có tx hash để đối soát.
-
-Cần chuyển thành:
+Luồng hiện tại:
 
 ```text
 Reserve batch
@@ -213,17 +213,26 @@ Reserve batch
 Monitor phải xử lý timeout, restart, replacement transaction, reorg, idempotent retry
 và nonce coordination cho backend wallet.
 
-### 7.3 Historical network identity
+Đã làm: lưu ngay tx hash sau broadcast, retry ghi database không rebroadcast, monitor nền,
+claim lease, restart recovery, RPC retry/backoff, confirmation depth, kiểm tra revert/event/storage,
+và `NonceManager` trong một process.
 
-Mỗi AnchorBatch cần lưu thêm:
+Còn thiếu mức production nhiều instance: durable raw-transaction/outbox cho trường hợp database
+mất kết nối ngay sau broadcast, distributed nonce allocator, dropped/replaced transaction policy
+và audit lại block hash sau khi đã confirmed để phát hiện reorg sâu.
+
+### 7.3 Historical network identity — hoàn thành cho một RPC đang cấu hình
+
+Mỗi AnchorBatch đã lưu:
 
 - `chainId` và network name.
 - `contractAddress` và contract deployment/version.
 - On-chain `batchId`.
 - Required confirmation depth.
 
-Nếu đổi network hoặc redeploy ContractRegistry, bản ghi cũ vẫn phải xác thực bằng đúng
-deployment lịch sử thay vì contract address hiện tại trong `.env`.
+Khi redeploy ContractRegistry trên cùng chain, verification dùng registry address lịch sử đã lưu.
+Để chạy nhiều chain đồng thời, backend vẫn cần provider registry theo `chainId`/deployment thay vì
+chỉ một `BLOCKCHAIN_RPC_URL`.
 
 ## 8. Roadmap KLTN-Blockchain
 
@@ -263,7 +272,7 @@ Thứ tự dự kiến:
 
 1. [Hoàn thành 2026-09-14] Tách Cloudinary raw/image đúng loại, lưu `filePublicId`, và chuyển Appendix sang multipart upload/hash server-side.
 2. [Hoàn thành 2026-09-15] Canonical final signed PDF, signer evidence, final hash và dual-leaf anchoring.
-3. Tách broadcast khỏi confirmation; thêm monitor/reconciliation và network metadata.
+3. [Hoàn thành 2026-09-15] Tách broadcast khỏi confirmation; thêm monitor/reconciliation và network metadata.
 4. Hoàn thiện/deploy ContractRegistry lên Polygon Amoy.
 5. Implement Fixed Batch qua strategy interface.
 6. Thu thập queue latency, gas, throughput và failure metrics.
@@ -280,7 +289,7 @@ Không bắt đầu Adaptive Batch hoặc AI trước khi hoàn thành:
 1. [x] Cloudinary/document storage tách đúng loại file.
 2. [x] Appendix upload/hash server-side.
 3. [x] Thiết kế canonical final signed artifact.
-4. [ ] Durable transaction submission và reconciliation.
+4. [x] Durable transaction submission và reconciliation mức backend MVP.
 5. [ ] Hardhat repo cleanup, test hardening và access-control decision.
 
 ## 11. Storage hardening đã hoàn thành — 2026-09-14
@@ -292,3 +301,14 @@ Không bắt đầu Adaptive Batch hoặc AI trước khi hoàn thành:
 - Migration `20260914010000_document_storage_hardening` đã áp dụng thành công trên Neon; tổng cộng 10 migrations.
 - Backend đạt typecheck, build và 16 suites/83 tests. Frontend đã đồng bộ multipart và đạt lint, typecheck, build, 48 files/147 tests.
 - Storage vẫn dùng public secure URL; private/signed delivery, malware scanning, retention và reconciliation khi delete Cloudinary thất bại vẫn là việc production tiếp theo.
+
+## 12. Reliable blockchain operations đã hoàn thành — 2026-09-15
+
+- Migration `20260915020000_reliable_anchor_reconciliation` bổ sung identity của network/deployment, nonce, receipt/finality, lỗi và lease/retry metadata; đã áp dụng trên Neon, tổng cộng 12 migrations.
+- `broadcastAnchorBatch()` chỉ broadcast và trả tx hash/nonce; không còn gọi `tx.wait()` trong request HTTP.
+- Backend retry bước lưu kết quả broadcast tối đa ba lần và không phát lại transaction.
+- `AnchoringReconciliationService` chạy nền theo interval, claim batch bằng token/lease và retry theo exponential backoff.
+- Batch chỉ `CONFIRMED` sau đủ confirmation và khi event, Merkle root, executor cùng `getBatch()` đều khớp; revert hoặc integrity mismatch chuyển `FAILED`.
+- API owner `GET /api/v1/blockchain/anchors/:id`, frontend polling và Postman Stage 6.2 đã đồng bộ với trạng thái bất đồng bộ.
+- Backend đạt typecheck/build và 19 suites/102 tests; frontend đạt lint/typecheck và 49 files/148 tests.
+- Bước review kế tiếp là acceptance trên Polygon Amoy với wallet có test token, sau đó làm sạch/deploy repo `KLTN-Blockchain` và quyết định access control.

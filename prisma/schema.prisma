@@ -337,22 +337,42 @@ model AuditLog {
 }
 
 model AnchorBatch {
-  id           String            @id @default(uuid()) @db.Uuid
-  merkleRoot   String?           @map("merkle_root") @db.VarChar(66)
-  txHash       String?           @unique @map("tx_hash") @db.VarChar(66)
-  strategy     AnchoringStrategy
-  status       AnchorStatus      @default(PENDING)
-  itemCount    Int               @default(0) @map("item_count")
-  gasUsed      BigInt?           @map("gas_used")
-  blockNumber  BigInt?           @map("block_number")
-  errorMessage String?           @map("error_message") @db.Text
-  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
-  submittedAt  DateTime?         @map("submitted_at") @db.Timestamptz(6)
-  confirmedAt  DateTime?         @map("confirmed_at") @db.Timestamptz(6)
-  items        AnchorItem[]
+  id                     String            @id @default(uuid()) @db.Uuid
+  merkleRoot             String?           @map("merkle_root") @db.VarChar(66)
+  txHash                 String?           @unique @map("tx_hash") @db.VarChar(66)
+  strategy               AnchoringStrategy
+  status                 AnchorStatus      @default(PENDING)
+  itemCount              Int               @default(0) @map("item_count")
+  networkKey             String?           @map("network_key") @db.VarChar(100)
+  chainId                BigInt?           @map("chain_id")
+  contractAddress        String?           @map("contract_address") @db.VarChar(42)
+  deploymentId           String?           @map("deployment_id") @db.VarChar(200)
+  executorAddress        String?           @map("executor_address") @db.VarChar(42)
+  walletNonce            BigInt?           @map("wallet_nonce")
+  onChainBatchId         BigInt?           @map("on_chain_batch_id")
+  requiredConfirmations  Int               @default(1) @map("required_confirmations")
+  observedConfirmations  Int               @default(0) @map("observed_confirmations")
+  gasUsed                BigInt?           @map("gas_used")
+  blockNumber            BigInt?           @map("block_number")
+  blockHash              String?           @map("block_hash") @db.VarChar(66)
+  failureCode            String?           @map("failure_code") @db.VarChar(100)
+  errorMessage           String?           @map("error_message") @db.Text
+  reconciliationAttempts Int               @default(0) @map("reconciliation_attempts")
+  processingToken        String?           @map("processing_token") @db.VarChar(64)
+  processingLockedUntil  DateTime?         @map("processing_locked_until") @db.Timestamptz(6)
+  createdAt              DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  broadcastAt            DateTime?         @map("broadcast_at") @db.Timestamptz(6)
+  submittedAt            DateTime?         @map("submitted_at") @db.Timestamptz(6)
+  lastCheckedAt          DateTime?         @map("last_checked_at") @db.Timestamptz(6)
+  nextCheckAt            DateTime?         @map("next_check_at") @db.Timestamptz(6)
+  confirmedAt            DateTime?         @map("confirmed_at") @db.Timestamptz(6)
+  items                  AnchorItem[]
 
   @@index([strategy])
   @@index([status])
+  @@index([status, nextCheckAt])
+  @@index([processingLockedUntil])
+  @@index([chainId, contractAddress])
   @@map("anchor_batches")
 }
 
