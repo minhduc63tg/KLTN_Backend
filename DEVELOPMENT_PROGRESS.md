@@ -14,15 +14,15 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## Stage Status
 
-| Stage | Scope                                                                                        | Status           |
-| ----- | -------------------------------------------------------------------------------------------- | ---------------- |
-| 1     | NestJS foundation, configuration, Prisma schema/migration, global validation/errors, Swagger | Completed        |
-| 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed        |
-| 3     | Partners, contracts, contract versions, appendices                                           | Completed        |
-| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Completed        |
-| 5     | Frozen version, Merkle proof, individual anchoring, verification, public QR                   | Completed        |
-| 6     | Integrity hardening, fixed/adaptive batching, AI, reminders, reports, audit/admin              | In progress      |
-| 7     | Integration/E2E tests, Docker, CI, deployment hardening                                      | Pending          |
+| Stage | Scope                                                                                        | Status      |
+| ----- | -------------------------------------------------------------------------------------------- | ----------- |
+| 1     | NestJS foundation, configuration, Prisma schema/migration, global validation/errors, Swagger | Completed   |
+| 2     | Authentication, refresh-token sessions, users, roles/guards                                  | Completed   |
+| 3     | Partners, contracts, contract versions, appendices                                           | Completed   |
+| 4     | Signers, guest OTP, signing authorization, file hashing                                      | Completed   |
+| 5     | Frozen version, Merkle proof, individual anchoring, verification, public QR                  | Completed   |
+| 6     | Integrity hardening, fixed/adaptive batching, AI, reminders, reports, audit/admin            | In progress |
+| 7     | Integration/E2E tests, Docker, CI, deployment hardening                                      | Pending     |
 
 ## Stage 1 Checklist
 
@@ -436,8 +436,9 @@ Registration and email OTP
 - Asynchronous blockchain submission: return `202 SUBMITTED` immediately after persisting the broadcast transaction hash and deployment identity.
 - Leased background reconciliation with confirmation-depth tracking, exponential retry, restart recovery, and terminal integrity/revert detection.
 - Owner-scoped anchor-status API and frontend polling until `CONFIRMED` or `FAILED`.
-- `POSTMAN_STAGE_6_2.postman_collection.json` covering signing, asynchronous anchoring, status polling, and verification.
-- Current automated baseline: strict typecheck/build passed; 19 test suites and 102 tests passed.
+- Owner-triggered Gemini extraction for managed PDF/PNG/JPEG Contract Versions with source rehashing, strict structured-output validation, version/hash-aware caching, atomic audit logging, and temporary provider-file cleanup.
+- `POSTMAN_STAGE_6_3.postman_collection.json` covering signing, asynchronous anchoring, status polling, verification, and AI extraction.
+- Current automated baseline: strict typecheck/build passed; 21 test suites and 113 tests passed.
 
 ### Known Integrity and Production Gaps
 
@@ -458,6 +459,7 @@ These are tracked work, not completed functionality:
 - Password recovery, OTP resend, global rate limiting, private file delivery, malware scanning, and retention/cleanup policies are incomplete.
 - The health endpoint checks only the API process, not PostgreSQL, blockchain RPC, email, or storage readiness.
 - Integration/E2E coverage, Docker, CI/CD, observability, backup/restore, and deployment runbooks remain pending.
+- AI extraction currently runs synchronously in the request process; production still needs quota/rate limits, usage/cost metrics, retry-job handling, and an explicit human apply workflow. The frontend review-only panel is implemented.
 
 ## Stage 6 Roadmap — Planned Order
 
@@ -488,7 +490,8 @@ These are tracked work, not completed functionality:
 
 - [ ] Implement contract/Appendix lifecycle transitions, signer decline, required/optional signers, and signing order if required by product scope.
 - [ ] Implement reminders, notification delivery, retry tracking, and scheduled expiry processing.
-- [ ] Integrate Gemini through a dedicated provider and validate extracted structured JSON before saving it to `contracts.extracted_data`.
+- [x] Integrate Gemini through a dedicated provider and validate extracted structured JSON before saving it to `contracts.extracted_data`.
+- [ ] Add an explicit human review/apply workflow; AI output must never update authoritative contract fields automatically.
 - [ ] Implement reports, audit-log queries, and operational admin endpoints.
 - [ ] Add forgot/reset password and registration OTP resend flows.
 
@@ -502,10 +505,11 @@ These are tracked work, not completed functionality:
 
 ## Current Review Gate
 
-Stage 6.2 core reliable-submission flow is complete and ready for review. The next integration
-gate is a real Polygon Amoy run covering broadcast, restart recovery, confirmation polling, and
-verification against a versioned ContractRegistry deployment. Private document delivery remains
-a parallel production-hardening item.
+The Stage 6.3 backend and frontend review-only integration are complete. Three managed demo PDFs
+are available through the idempotent `demo:seed` workflow. The immediate review gate is a real
+Gemini extraction from the Contract Version detail page, followed by inspection of cache/refresh,
+warnings, source hash, and stored `contracts.extracted_data`. Polygon Amoy acceptance and private
+document delivery remain parallel production-hardening items.
 
 ## Stage 6.1 Slice 1 — Cloudinary and Appendix Upload Hardening
 
@@ -580,3 +584,41 @@ a parallel production-hardening item.
 - Frontend lint/typecheck and unit tests passed; 49 files and 148 tests passed.
 - The worker was observed starting on the configured interval, and the status route was registered successfully.
 - A real funded-network acceptance test remains open; use a non-production wallet and wait until `observedConfirmations >= requiredConfirmations` before verification.
+
+## Stage 6.3 Slice 1 — Gemini Contract Extraction
+
+- [x] Add the official server-side `@google/genai` SDK behind a dedicated `GeminiProvider`.
+- [x] Add authenticated owner endpoint `POST /api/v1/contracts/:contractId/versions/:versionId/extraction` for managed draft Contract Versions.
+- [x] Download the Cloudinary source and verify its magic bytes plus persisted SHA-256 hash before third-party processing.
+- [x] Upload through the Gemini Files API, wait for processing, use JSON-schema constrained generation, and delete the temporary provider file in `finally`.
+- [x] Treat document contents as untrusted prompt data and explicitly prohibit legal advice, invented facts, and document-embedded instructions.
+- [x] Validate all provider JSON again with nested DTO rules, limits, exact calendar-date checks, unknown-field rejection, and a stable `CONTRACT_EXTRACTION_V1` schema version.
+- [x] Persist source version/hash, provider/model, extraction time, structured data, and an atomic audit event without automatically mutating contract title, dates, partner, status, or other authoritative fields.
+- [x] Return a matching stored result as `cached: true` to avoid duplicate Gemini cost; support explicit `{ "refresh": true }`.
+- [x] Add configuration validation, Swagger DTOs, unit tests, README instructions, and a cumulative Stage 6.3 Postman request.
+
+### Validation — 2026-09-15
+
+- No database migration was required because `contracts.extracted_data` and `audit_logs` already exist.
+- Backend strict typecheck and production build passed.
+- Backend unit tests: 21 suites, 113 tests passed.
+- Runtime startup, route registration, PostgreSQL connection, and health smoke test passed with Gemini optional when not configured.
+- Production dependency audit passed with zero known vulnerabilities after upgrading `@nestjs/platform-express` to the patched `12.0.3` release.
+- Live provider acceptance remains open; local Gemini configuration is present, but a paid provider request has not been triggered automatically. Test first with a generated non-sensitive demo document and review output before broader use.
+
+## Stage 6.3 Slice 2 — Demo Data and Frontend Review Integration
+
+- [x] Add idempotent `npm run demo:seed` for two realistic partners and three owned `DRAFT` contracts.
+- [x] Generate a real PDF for every demo contract, upload it as a managed Cloudinary raw resource, and persist its server-computed SHA-256 hash in Contract Version 1.
+- [x] Avoid fake AI output: demo rows keep `contracts.extracted_data` empty until the owner explicitly requests extraction.
+- [x] Add a frontend AI API adapter with runtime Zod response validation and mapped backend error states.
+- [x] Add a Contract Version detail panel for extraction, intentional paid refresh, structured review, warnings, source hash, provider/model/cache metadata, and legal-review disclosure.
+- [x] Restore stored output only when its source version and SHA-256 exactly match the displayed version.
+- [x] Keep AI output review-only; no authoritative Contract field is changed automatically.
+
+### Validation — 2026-09-16
+
+- Demo seed inserted 2 partners, 3 contracts, and 3 managed PDF Contract Versions into Neon for `admin@gmail.com`; reruns are designed to skip the stable demo contract codes.
+- Backend strict typecheck and production build passed; 21 suites and 113 tests passed.
+- Frontend lint, strict typecheck, production build, and unit tests passed; 52 files and 154 tests passed.
+- A paid live Gemini call was intentionally not executed by the seed. Trigger it from a demo Contract Version page to review provider output and cache behavior.

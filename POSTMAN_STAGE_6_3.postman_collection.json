@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "3b56f129-3a7d-4ea7-a92e-f476ee2d9ce4",
-    "name": "KLTN Backend - Stage 6.2 Reliable Blockchain Reconciliation",
-    "description": "Stage 1-6.2 end-to-end collection. Anchor requests now return 202 SUBMITTED immediately after broadcast. Repeat each anchor-status request until CONFIRMED before continuing to blockchain verification. Configure Neon, Cloudinary, Resend and blockchain first, then run requests in numeric order.",
+    "name": "KLTN Backend - Stage 6.3 AI Contract Extraction",
+    "description": "Stage 1-6.3 end-to-end collection. It covers asynchronous blockchain reconciliation and validated Gemini extraction for an owned draft Contract Version. Configure Neon, Cloudinary, Resend, blockchain and Gemini first, then run requests in numeric order.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -1622,6 +1622,63 @@
             },
             "url": "{{baseUrl}}/public/verification/{{appendixVerificationCode}}/file",
             "description": "Select the same document used by the initial hashing request."
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 - AI contract extraction",
+      "description": "Requires GEMINI_API_KEY in the backend. Run the Contract flow through version creation first. Repeating the request with refresh=false returns the validated cached extraction for the same version hash without consuming another Gemini request.",
+      "item": [
+        {
+          "name": "01 - Extract structured data from Contract Version",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('AI extraction - 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.contractId).to.eql(pm.collectionVariables.get('contractId'));",
+                  "pm.expect(body.sourceVersionId).to.eql(pm.collectionVariables.get('contractVersionId'));",
+                  "pm.expect(body.schemaVersion).to.eql('CONTRACT_EXTRACTION_V1');",
+                  "pm.expect(body.provider).to.eql('gemini');",
+                  "pm.expect(body.cached).to.be.a('boolean');",
+                  "pm.expect(body.data).to.be.an('object');",
+                  "pm.expect(body.data.parties).to.be.an('array');",
+                  "pm.expect(body.data.warnings).to.be.an('array');",
+                  "pm.expect(body.disclaimer).to.be.a('string');"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{ownerAccessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh\": false\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/contracts/{{contractId}}/versions/{{contractVersionId}}/extraction",
+            "description": "Backend downloads and rehashes the managed source file, uploads it temporarily to Gemini, validates structured JSON, stores it in contracts.extracted_data and deletes the temporary Gemini file. Change refresh to true only when an intentional paid re-extraction is required. Contract must still be DRAFT."
           }
         }
       ]

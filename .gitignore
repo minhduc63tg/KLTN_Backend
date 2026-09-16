@@ -11,4 +11,6 @@ src/generated/prisma/
 .idea/
 .vscode/
 
-DEVELOPMENT_PROGRESS.md
+
+
+blockchain_progress.md

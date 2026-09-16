@@ -5,7 +5,7 @@
     "incremental": false
   },
   "include": [
-    "prisma/seed-admin.ts",
+    "prisma/**/*.ts",
     "src/generated/prisma/**/*.ts",
     "src/modules/auth/password.service.ts"
   ]

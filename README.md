@@ -36,6 +36,21 @@ npm.cmd run admin:seed
 
 The command never resets the password of an existing account; it only promotes that account to `ADMIN`. Remove the bootstrap password from `.env` after the command succeeds.
 
+## Demo Contract Data
+
+To create a repeatable demo workspace, configure Cloudinary plus an existing owner email in
+`DEMO_OWNER_EMAIL` (or leave it empty to use `ADMIN_BOOTSTRAP_EMAIL`), then run:
+
+```powershell
+npm.cmd run demo:seed
+```
+
+The seed creates two realistic partners and three `DRAFT` contracts, each with a generated PDF,
+server-computed SHA-256 hash, and managed Cloudinary Contract Version. Contract codes are stable
+(`DEMO-SW-2026-001`, `DEMO-NDA-2026-002`, and `DEMO-MA-2026-003`), so reruns skip existing
+contracts and do not overwrite user edits. The seed intentionally leaves `extracted_data` empty;
+use the AI endpoint or frontend review panel to produce a real Gemini result.
+
 ## Contract Domain
 
 All Partner, Contract, Contract Version, and Appendix endpoints require `Authorization: Bearer <access-token>`. Business records are scoped to the authenticated owner; an `ADMIN` account does not automatically gain access to another user's contracts.
@@ -106,6 +121,28 @@ BLOCKCHAIN_REQUIRED_CONFIRMATIONS
 The interval, batch size, lease, retry delay, and enable switch are documented in `.env.example`.
 Use a dedicated non-production wallet for local/testnet work. The current nonce manager is scoped to
 one API process; a multi-instance production deployment requires distributed nonce coordination.
+
+## AI Contract Extraction
+
+Owners can request structured extraction from a managed PDF, PNG, or JPEG Contract Version while
+the Contract is still `DRAFT`:
+
+```text
+POST /api/v1/contracts/:contractId/versions/:versionId/extraction
+Content-Type: application/json
+
+{ "refresh": false }
+```
+
+The backend downloads the Cloudinary source, verifies its SHA-256 hash, temporarily uploads it to
+Gemini, requests schema-constrained JSON, validates and normalizes the response again locally, then
+atomically stores the versioned result in `contracts.extracted_data` with an audit event. The
+temporary Gemini file is deleted after success or failure. Repeating the request for the same
+version/hash returns `cached: true`; set `refresh: true` only for an intentional paid re-extraction.
+
+Configure `GEMINI_API_KEY`, with optional `GEMINI_MODEL`, `GEMINI_TIMEOUT_MS`, and
+`GEMINI_FILE_POLL_INTERVAL_MS` values documented in `.env.example`. Extracted data is only a review
+aid and never updates authoritative contract fields or provides legal interpretation automatically.
 
 ## Quality Checks
 

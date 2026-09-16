@@ -4,6 +4,7 @@ const JWT_DURATION_PATTERN = /^\d+(ms|s|m|h|d|w|y)$/;
 const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
 const EVM_PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
+const PROVIDER_MODEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 
 function requireNonEmptyString(config: Record<string, unknown>, key: string): string {
   const value = config[key];
@@ -47,6 +48,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   const hasResendDomain = typeof resendDomain === 'string' && resendDomain.trim() !== '';
   if (hasResendApiKey !== hasResendDomain) {
     throw new Error('RESEND_API_KEY and RESEND_DOMAIN must be configured together.');
+  }
+
+  const geminiApiKey = config.GEMINI_API_KEY;
+  const hasGeminiApiKey = typeof geminiApiKey === 'string' && geminiApiKey.trim() !== '';
+  const geminiModel = String(config.GEMINI_MODEL ?? 'gemini-2.5-flash').trim();
+  if (!PROVIDER_MODEL_PATTERN.test(geminiModel)) {
+    throw new Error('Environment variable GEMINI_MODEL contains invalid characters.');
   }
 
   const cloudinaryKeys = ['CLOUD_NAME', 'CLOUD_API_KEY', 'CLOUD_API_SECRET'] as const;
@@ -139,6 +147,16 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       min: 1_000,
       max: 300_000,
     },
+    GEMINI_TIMEOUT_MS: {
+      defaultValue: 120_000,
+      min: 10_000,
+      max: 300_000,
+    },
+    GEMINI_FILE_POLL_INTERVAL_MS: {
+      defaultValue: 1_000,
+      min: 250,
+      max: 5_000,
+    },
   } as const;
   const parsedIntegerSettings: Record<string, number> = {};
   for (const [key, limits] of Object.entries(integerSettings)) {
@@ -176,6 +194,8 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     GUEST_SIGNING_TOKEN_EXPIRES_IN: config.GUEST_SIGNING_TOKEN_EXPIRES_IN ?? '10m',
     ...(hasResendApiKey ? { RESEND_API_KEY: String(resendApiKey).trim() } : {}),
     ...(hasResendDomain ? { RESEND_DOMAIN: String(resendDomain).trim() } : {}),
+    ...(hasGeminiApiKey ? { GEMINI_API_KEY: String(geminiApiKey).trim() } : {}),
+    GEMINI_MODEL: geminiModel,
     OTP_EXPOSE_IN_RESPONSE: exposeOtp,
     BLOCKCHAIN_RECONCILIATION_ENABLED: reconciliationEnabled,
     BLOCKCHAIN_NETWORK_KEY: config.BLOCKCHAIN_NETWORK_KEY ?? 'local',

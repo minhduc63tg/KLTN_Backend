@@ -22,6 +22,8 @@ describe('validateEnvironment', () => {
     expect(result.BLOCKCHAIN_REQUIRED_CONFIRMATIONS).toBe(1);
     expect(result.BLOCKCHAIN_RECONCILIATION_INTERVAL_MS).toBe(15_000);
     expect(result.BLOCKCHAIN_RECONCILIATION_ENABLED).toBe(true);
+    expect(result.GEMINI_MODEL).toBe('gemini-2.5-flash');
+    expect(result.GEMINI_TIMEOUT_MS).toBe(120_000);
   });
 
   it('rejects a missing database URL', () => {
@@ -158,5 +160,23 @@ describe('validateEnvironment', () => {
         ...validAuthenticationConfig,
       }),
     ).toThrow('BLOCKCHAIN_RPC_URL must be a valid HTTP(S) URL');
+  });
+
+  it('validates Gemini extraction settings', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        GEMINI_MODEL: 'invalid model name',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('GEMINI_MODEL contains invalid characters');
+
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        GEMINI_TIMEOUT_MS: '1000',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('GEMINI_TIMEOUT_MS must be an integer from 10000 to 300000');
   });
 });

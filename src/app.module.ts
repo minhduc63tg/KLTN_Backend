@@ -11,6 +11,7 @@ import { PartnersModule } from './modules/partners/partners.module.js';
 import { QrModule } from './modules/qr/qr.module.js';
 import { SignersModule } from './modules/signers/signers.module.js';
 import { BlockchainModule } from './blockchain/blockchain.module.js';
+import { AiModule } from './modules/ai/ai.module.js';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { BlockchainModule } from './blockchain/blockchain.module.js';
     HealthModule,
     BlockchainModule,
     QrModule,
+    AiModule,
   ],
 })
 export class AppModule {}
