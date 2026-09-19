@@ -56,10 +56,15 @@ export class OtpService {
         invitationToken: string,
         expiresAt: Date,
     ): Promise<void> {
+        const guestSigningUrl = new URL(
+            '/guest-signing',
+            this.configService.get<string>('WEB_APP_URL', 'http://localhost:5173'),
+        );
+        guestSigningUrl.hash = new URLSearchParams({ invitation: invitationToken }).toString();
         await this.sendEmail(
             email,
             'Lời mời ký hợp đồng điện tử',
-            `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Bạn được mời ký một tài liệu điện tử.</p><p>Mã lời mời của bạn là:</p><p><strong>${this.escapeHtml(invitationToken)}</strong></p><p>Lời mời hết hạn lúc <strong>${this.formatVietnameseDate(expiresAt)}</strong>.</p>`,
+            `<p>Xin chào ${this.escapeHtml(fullName)},</p><p>Bạn được mời ký một tài liệu điện tử.</p><p><a href="${this.escapeHtml(guestSigningUrl.toString())}">Nhấn vào đây để mở trang ký</a>.</p><p>Nếu nút không hoạt động, hãy dùng mã lời mời sau:</p><p><strong>${this.escapeHtml(invitationToken)}</strong></p><p>Lời mời hết hạn lúc <strong>${this.formatVietnameseDate(expiresAt)}</strong>.</p>`,
         );
     }
 
