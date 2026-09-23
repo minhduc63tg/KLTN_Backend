@@ -6,4 +6,7 @@ export class RegistrationPendingResponseDto {
 
   @ApiProperty()
   expiresAt!: Date;
+
+  @ApiProperty({ description: 'Earliest time another registration OTP can be requested.' })
+  resendAvailableAt!: Date;
 }

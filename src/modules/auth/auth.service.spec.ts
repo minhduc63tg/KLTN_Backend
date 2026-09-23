@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { HttpException, HttpStatus, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { jest } from '@jest/globals';
@@ -34,6 +34,8 @@ describe('AuthService', () => {
   const findByEmailForAuthentication = jest.fn();
   const createAccount = jest.fn();
   const saveRegistrationOtp = jest.fn();
+  const saveRegistrationOtpIfResendAllowed = jest.fn();
+  const clearRegistrationOtp = jest.fn();
   const findRegistrationByEmail = jest.fn();
   const incrementRegistrationOtpAttempt = jest.fn();
   const verifyRegistrationEmail = jest.fn();
@@ -42,6 +44,8 @@ describe('AuthService', () => {
     findByEmailForAuthentication,
     createAccount,
     saveRegistrationOtp,
+    saveRegistrationOtpIfResendAllowed,
+    clearRegistrationOtp,
     findRegistrationByEmail,
     incrementRegistrationOtpAttempt,
     verifyRegistrationEmail,
@@ -60,6 +64,7 @@ describe('AuthService', () => {
     JWT_ACCESS_EXPIRES_IN: '15m',
     JWT_REFRESH_EXPIRES_IN: '30d',
     OTP_TTL_SECONDS: 300,
+    OTP_RESEND_COOLDOWN_SECONDS: 60,
     OTP_MAX_ATTEMPTS: 5,
   });
   const service = new AuthService(
@@ -124,6 +129,7 @@ describe('AuthService', () => {
     });
 
     expect(response.message).toBe('Verification code sent to your email.');
+    expect(response.resendAvailableAt).toBeInstanceOf(Date);
     expect(otpService.sendRegistrationOtp).toHaveBeenCalledWith(
       userRecord.email,
       userRecord.fullName,
@@ -131,6 +137,73 @@ describe('AuthService', () => {
       expect.any(Date),
     );
     expect(sessionCreate).not.toHaveBeenCalled();
+  });
+
+  it('atomically replaces a pending registration OTP after the resend cooldown', async () => {
+    const unverifiedUser = {
+      ...userRecord,
+      emailVerifiedAt: null,
+      registrationOtpHash: 'old-otp-hash',
+      registrationOtpExpiresAt: new Date(Date.now() - 1_000),
+      registrationOtpAttemptCount: 5,
+    };
+    findRegistrationByEmail.mockResolvedValue(unverifiedUser);
+    otpService.generateOtp.mockReturnValue('654321');
+    otpService.hashOtp.mockReturnValue('new-otp-hash');
+    saveRegistrationOtpIfResendAllowed.mockResolvedValue(true);
+    otpService.sendRegistrationOtp.mockResolvedValue(undefined);
+
+    const response = await service.resendRegistrationOtp({
+      email: 'USER@example.com',
+    });
+
+    expect(saveRegistrationOtpIfResendAllowed).toHaveBeenCalledWith(
+      userRecord.id,
+      'new-otp-hash',
+      expect.any(Date),
+      expect.any(Date),
+    );
+    expect(otpService.sendRegistrationOtp).toHaveBeenCalledWith(
+      userRecord.email,
+      userRecord.fullName,
+      '654321',
+      response.expiresAt,
+    );
+    expect(response.resendAvailableAt).toBeInstanceOf(Date);
+  });
+
+  it('rate-limits registration OTP resend requests inside the cooldown', async () => {
+    findRegistrationByEmail.mockResolvedValue({
+      ...userRecord,
+      emailVerifiedAt: null,
+      registrationOtpHash: 'old-otp-hash',
+      registrationOtpExpiresAt: new Date(Date.now() + 300_000),
+      registrationOtpAttemptCount: 0,
+    });
+    otpService.generateOtp.mockReturnValue('654321');
+    otpService.hashOtp.mockReturnValue('new-otp-hash');
+    saveRegistrationOtpIfResendAllowed.mockResolvedValue(false);
+
+    await expect(
+      service.resendRegistrationOtp({ email: userRecord.email }),
+    ).rejects.toMatchObject<HttpException>({
+      status: HttpStatus.TOO_MANY_REQUESTS,
+      response: expect.objectContaining({
+        code: 'REGISTRATION_OTP_RESEND_TOO_SOON',
+      }),
+    });
+    expect(otpService.sendRegistrationOtp).not.toHaveBeenCalled();
+  });
+
+  it('returns a generic resend response when no pending registration exists', async () => {
+    findRegistrationByEmail.mockResolvedValue(null);
+
+    const response = await service.resendRegistrationOtp({
+      email: 'missing@example.com',
+    });
+
+    expect(response.message).toContain('If an unverified account exists');
+    expect(otpService.sendRegistrationOtp).not.toHaveBeenCalled();
   });
 
   it('verifies the registration OTP and creates a session', async () => {

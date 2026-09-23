@@ -16,6 +16,7 @@ import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
+import { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto.js';
 import { RegistrationPendingResponseDto } from './dto/registration-pending-response.dto.js';
 import { VerifyRegistrationDto } from './dto/verify-registration.dto.js';
 
@@ -29,6 +30,16 @@ export class AuthController {
   @ApiCreatedResponse({ type: RegistrationPendingResponseDto })
   register(@Body() dto: RegisterDto): Promise<RegistrationPendingResponseDto> {
     return this.authService.register(dto);
+  }
+
+  @Post('register/otp/resend')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Resend the email verification code for a pending registration' })
+  @ApiOkResponse({ type: RegistrationPendingResponseDto })
+  resendRegistrationOtp(
+    @Body() dto: ResendRegistrationOtpDto,
+  ): Promise<RegistrationPendingResponseDto> {
+    return this.authService.resendRegistrationOtp(dto);
   }
 
   @Post('register/verify')

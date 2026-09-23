@@ -1,5 +1,7 @@
 import {
   ConflictException,
+  HttpException,
+  HttpStatus,
   Injectable,
   Logger,
   UnauthorizedException,
@@ -16,6 +18,7 @@ import type { ChangePasswordDto } from './dto/change-password.dto.js';
 import type { LoginDto } from './dto/login.dto.js';
 import type { RefreshTokenDto } from './dto/refresh-token.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import type { ResendRegistrationOtpDto } from './dto/resend-registration-otp.dto.js';
 import type { RegistrationPendingResponseDto } from './dto/registration-pending-response.dto.js';
 import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
@@ -44,6 +47,7 @@ export class AuthService {
   private readonly accessExpiresIn: JwtSignOptions['expiresIn'];
   private readonly refreshExpiresIn: JwtSignOptions['expiresIn'];
   private readonly otpTtlSeconds: number;
+  private readonly otpResendCooldownSeconds: number;
   private readonly otpMaxAttempts: number;
 
   constructor(
@@ -63,6 +67,10 @@ export class AuthService {
       'JWT_REFRESH_EXPIRES_IN',
     ) as JwtSignOptions['expiresIn'];
     this.otpTtlSeconds = configService.get<number>('OTP_TTL_SECONDS', 300);
+    this.otpResendCooldownSeconds = Math.min(
+      configService.get<number>('OTP_RESEND_COOLDOWN_SECONDS', 60),
+      this.otpTtlSeconds,
+    );
     this.otpMaxAttempts = configService.get<number>('OTP_MAX_ATTEMPTS', 5);
   }
 
@@ -87,8 +95,12 @@ export class AuthService {
       throw error;
     }
 
+    const issuedAt = Date.now();
     const otp = this.otpService.generateOtp();
-    const expiresAt = new Date(Date.now() + this.otpTtlSeconds * 1000);
+    const expiresAt = new Date(issuedAt + this.otpTtlSeconds * 1000);
+    const resendAvailableAt = new Date(
+      issuedAt + this.otpResendCooldownSeconds * 1000,
+    );
     await this.usersService.saveRegistrationOtp(
       user.id,
       this.otpService.hashOtp(user.email, otp),
@@ -107,7 +119,84 @@ export class AuthService {
     return {
       message: 'Verification code sent to your email.',
       expiresAt,
+      resendAvailableAt,
     };
+  }
+
+  async resendRegistrationOtp(
+    dto: ResendRegistrationOtpDto,
+  ): Promise<RegistrationPendingResponseDto> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.usersService.findRegistrationByEmail(email);
+    const issuedAt = Date.now();
+    const expiresAt = new Date(issuedAt + this.otpTtlSeconds * 1000);
+    const resendAvailableAt = new Date(
+      issuedAt + this.otpResendCooldownSeconds * 1000,
+    );
+    const response = {
+      message:
+        'If an unverified account exists, a verification code has been sent.',
+      expiresAt,
+      resendAvailableAt,
+    };
+
+    // Keep the response generic so this endpoint cannot be used to enumerate accounts.
+    if (!user || user.emailVerifiedAt) {
+      return response;
+    }
+
+    const otp = this.otpService.generateOtp();
+    const otpHash = this.otpService.hashOtp(user.email, otp);
+    const latestCooldownExpiry = new Date(
+      issuedAt +
+        (this.otpTtlSeconds - this.otpResendCooldownSeconds) * 1000,
+    );
+    const saved = await this.usersService.saveRegistrationOtpIfResendAllowed(
+      user.id,
+      otpHash,
+      expiresAt,
+      latestCooldownExpiry,
+    );
+
+    if (!saved) {
+      const previousAvailableAt = user.registrationOtpExpiresAt
+        ? user.registrationOtpExpiresAt.getTime() -
+          this.otpTtlSeconds * 1000 +
+          this.otpResendCooldownSeconds * 1000
+        : resendAvailableAt.getTime();
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((previousAvailableAt - issuedAt) / 1000),
+      );
+
+      throw new HttpException(
+        {
+          message: 'Please wait before requesting another verification code.',
+          code: 'REGISTRATION_OTP_RESEND_TOO_SOON',
+          retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    try {
+      await this.otpService.sendRegistrationOtp(
+        user.email,
+        user.fullName,
+        otp,
+        expiresAt,
+      );
+    } catch (error) {
+      await this.usersService.clearRegistrationOtp(user.id, otpHash);
+      const message =
+        error instanceof Error ? error.message : 'Unknown email delivery error.';
+      this.logger.error(
+        `Registration OTP could not be resent to ${user.email}: ${message}`,
+      );
+      throw error;
+    }
+
+    return response;
   }
 
   async verifyRegistration(dto: VerifyRegistrationDto): Promise<AuthResponseDto> {

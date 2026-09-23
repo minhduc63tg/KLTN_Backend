@@ -69,6 +69,46 @@ export class UsersService {
     });
   }
 
+  async saveRegistrationOtpIfResendAllowed(
+    userId: string,
+    otpHash: string,
+    expiresAt: Date,
+    latestCooldownExpiry: Date,
+  ): Promise<boolean> {
+    const result = await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        emailVerifiedAt: null,
+        OR: [
+          { registrationOtpExpiresAt: null },
+          { registrationOtpExpiresAt: { lte: latestCooldownExpiry } },
+        ],
+      },
+      data: {
+        registrationOtpHash: otpHash,
+        registrationOtpExpiresAt: expiresAt,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+
+    return result.count === 1;
+  }
+
+  async clearRegistrationOtp(userId: string, otpHash: string): Promise<void> {
+    await this.prisma.user.updateMany({
+      where: {
+        id: userId,
+        emailVerifiedAt: null,
+        registrationOtpHash: otpHash,
+      },
+      data: {
+        registrationOtpHash: null,
+        registrationOtpExpiresAt: null,
+        registrationOtpAttemptCount: 0,
+      },
+    });
+  }
+
   async incrementRegistrationOtpAttempt(userId: string): Promise<void> {
     await this.prisma.user.update({
       where: { id: userId },
