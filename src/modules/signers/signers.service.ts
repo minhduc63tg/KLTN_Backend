@@ -136,7 +136,7 @@ export class SignersService {
     });
     if (!contract) this.throwContractNotFound();
     this.assertContractDraft(contract.status);
-    return this.createSigner(contractId, null, dto);
+    return this.createSigner(contractId, null, ownerId, dto);
   }
 
   async createForAppendix(
@@ -150,7 +150,7 @@ export class SignersService {
     });
     if (!appendix) this.throwAppendixNotFound();
     this.assertAppendixDraft(appendix.status);
-    return this.createSigner(appendix.contractId, appendix.id, dto);
+    return this.createSigner(appendix.contractId, appendix.id, ownerId, dto);
   }
 
   async listForContract(contractId: string, ownerId: string): Promise<SignerResponseDto[]> {
@@ -198,18 +198,34 @@ export class SignersService {
     }
 
     const invitation = this.createInvitation();
-    await this.prisma.contractSigner.update({
-      where: { id: signerId },
-      data: {
-        invitationTokenHash: invitation.hash,
-        invitationExpiresAt: invitation.expiresAt,
-        otpHash: null,
-        otpExpiresAt: null,
-        otpVerifiedAt: null,
-        otpAttemptCount: 0,
-        otpLastSentAt: null,
-        status: SignerStatus.PENDING,
-      },
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.contractSigner.update({
+        where: { id: signerId },
+        data: {
+          invitationTokenHash: invitation.hash,
+          invitationExpiresAt: invitation.expiresAt,
+          otpHash: null,
+          otpExpiresAt: null,
+          otpVerifiedAt: null,
+          otpAttemptCount: 0,
+          otpLastSentAt: null,
+          status: SignerStatus.PENDING,
+        },
+      });
+      await transaction.auditLog.create({
+        data: {
+          entityType: signer.appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
+          entityId: signerId,
+          action: 'SIGNER_INVITATION_RENEWED',
+          actorId: ownerId,
+          actorType: 'USER',
+          metadata: {
+            contractId: signer.contractId,
+            appendixId: signer.appendixId,
+            invitationExpiresAt: invitation.expiresAt.toISOString(),
+          },
+        },
+      });
     });
     await this.otpService.sendGuestInvitation(
       signer.email,
@@ -236,7 +252,23 @@ export class SignersService {
     } else {
       this.assertContractDraft(signer.contract.status);
     }
-    await this.prisma.contractSigner.delete({ where: { id: signerId } });
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.auditLog.create({
+        data: {
+          entityType: signer.appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
+          entityId: signerId,
+          action: 'SIGNER_REMOVED',
+          actorId: ownerId,
+          actorType: 'USER',
+          metadata: {
+            contractId: signer.contractId,
+            appendixId: signer.appendixId,
+            signerName: signer.fullName,
+          },
+        },
+      });
+      await transaction.contractSigner.delete({ where: { id: signerId } });
+    });
   }
 
   async startContractSigning(
@@ -283,6 +315,20 @@ export class SignersService {
           },
         });
         if (result.count !== 1) this.throwSigningStateChanged();
+        await transaction.auditLog.create({
+          data: {
+            entityType: 'CONTRACT',
+            entityId: contractId,
+            action: 'CONTRACT_SIGNING_STARTED',
+            actorId: ownerId,
+            actorType: 'USER',
+            metadata: {
+              contractId,
+              signingVersionId: version.id,
+              signerCount: contract._count.signers,
+            },
+          },
+        });
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
@@ -293,7 +339,7 @@ export class SignersService {
       async (transaction) => {
         const appendix = await transaction.appendix.findFirst({
           where: { id: appendixId, contract: { createdBy: ownerId } },
-          select: { status: true, _count: { select: { signers: true } } },
+          select: { contractId: true, status: true, _count: { select: { signers: true } } },
         });
         if (!appendix) this.throwAppendixNotFound();
         this.assertAppendixDraft(appendix.status);
@@ -308,6 +354,20 @@ export class SignersService {
           data: { status: AppendixStatus.PENDING_SIGNATURE },
         });
         if (result.count !== 1) this.throwSigningStateChanged();
+        await transaction.auditLog.create({
+          data: {
+            entityType: 'APPENDIX',
+            entityId: appendixId,
+            action: 'APPENDIX_SIGNING_STARTED',
+            actorId: ownerId,
+            actorType: 'USER',
+            metadata: {
+              contractId: appendix.contractId,
+              appendixId,
+              signerCount: appendix._count.signers,
+            },
+          },
+        });
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
@@ -534,6 +594,7 @@ export class SignersService {
   private async createSigner(
     contractId: string,
     appendixId: string | null,
+    ownerId: string,
     dto: CreateSignerDto,
   ): Promise<CreateSignerResponseDto> {
     const email = dto.email.trim().toLowerCase();
@@ -543,22 +604,41 @@ export class SignersService {
     });
     const invitation = user ? null : this.createInvitation();
     try {
-      const signer = await this.prisma.contractSigner.create({
-        data: {
-          contractId,
-          appendixId,
-          userId: user?.id,
-          fullName: dto.fullName.trim(),
-          email,
-          ...(dto.signerRole ? { signerRole: dto.signerRole.trim() } : {}),
-          ...(invitation
-            ? {
-                invitationTokenHash: invitation.hash,
-                invitationExpiresAt: invitation.expiresAt,
-              }
-            : {}),
-        },
-        select: signerSelect,
+      const signer = await this.prisma.$transaction(async (transaction) => {
+        const created = await transaction.contractSigner.create({
+          data: {
+            contractId,
+            appendixId,
+            userId: user?.id,
+            fullName: dto.fullName.trim(),
+            email,
+            ...(dto.signerRole ? { signerRole: dto.signerRole.trim() } : {}),
+            ...(invitation
+              ? {
+                  invitationTokenHash: invitation.hash,
+                  invitationExpiresAt: invitation.expiresAt,
+                }
+              : {}),
+          },
+          select: signerSelect,
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
+            entityId: created.id,
+            action: 'SIGNER_ADDED',
+            actorId: ownerId,
+            actorType: 'USER',
+            metadata: {
+              contractId,
+              appendixId,
+              signerName: created.fullName,
+              signerRole: created.signerRole,
+              accountLinked: created.userId !== null,
+            },
+          },
+        });
+        return created;
       });
       if (invitation) {
         await this.otpService.sendGuestInvitation(

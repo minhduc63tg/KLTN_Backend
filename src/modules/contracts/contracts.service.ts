@@ -68,16 +68,33 @@ export class ContractsService {
     this.assertDateOrder(effectiveDate, expiryDate);
 
     try {
-      const contract = await this.prisma.contract.create({
-        data: {
-          code: dto.code.trim().toUpperCase(),
-          title: dto.title.trim(),
-          createdBy,
-          ...(dto.partnerId ? { partnerId: dto.partnerId } : {}),
-          ...(effectiveDate ? { effectiveDate } : {}),
-          ...(expiryDate ? { expiryDate } : {}),
-        },
-        select: contractSelect,
+      const contract = await this.prisma.$transaction(async (transaction) => {
+        const created = await transaction.contract.create({
+          data: {
+            code: dto.code.trim().toUpperCase(),
+            title: dto.title.trim(),
+            createdBy,
+            ...(dto.partnerId ? { partnerId: dto.partnerId } : {}),
+            ...(effectiveDate ? { effectiveDate } : {}),
+            ...(expiryDate ? { expiryDate } : {}),
+          },
+          select: contractSelect,
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: 'CONTRACT',
+            entityId: created.id,
+            action: 'CONTRACT_CREATED',
+            actorId: createdBy,
+            actorType: 'USER',
+            metadata: {
+              contractId: created.id,
+              code: created.code,
+              partnerId: created.partnerId,
+            },
+          },
+        });
+        return created;
       });
       return ContractResponseDto.fromRecord(contract as ContractRecord);
     } catch (error) {
@@ -151,15 +168,29 @@ export class ContractsService {
       dto.expiryDate !== undefined ? this.toDate(dto.expiryDate) : existing.expiryDate;
     this.assertDateOrder(effectiveDate, expiryDate);
 
-    const contract = await this.prisma.contract.update({
-      where: { id },
-      data: {
-        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-        ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
-        ...(dto.effectiveDate !== undefined ? { effectiveDate } : {}),
-        ...(dto.expiryDate !== undefined ? { expiryDate } : {}),
-      },
-      select: contractSelect,
+    const changedFields = Object.keys(dto);
+    const contract = await this.prisma.$transaction(async (transaction) => {
+      const updated = await transaction.contract.update({
+        where: { id },
+        data: {
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
+          ...(dto.effectiveDate !== undefined ? { effectiveDate } : {}),
+          ...(dto.expiryDate !== undefined ? { expiryDate } : {}),
+        },
+        select: contractSelect,
+      });
+      await transaction.auditLog.create({
+        data: {
+          entityType: 'CONTRACT',
+          entityId: id,
+          action: 'CONTRACT_UPDATED',
+          actorId: createdBy,
+          actorType: 'USER',
+          metadata: { contractId: id, changedFields },
+        },
+      });
+      return updated;
     });
     return ContractResponseDto.fromRecord(contract as ContractRecord);
   }
@@ -167,7 +198,19 @@ export class ContractsService {
   async remove(id: string, createdBy: string): Promise<void> {
     const existing = await this.findOwnedRecord(id, createdBy);
     this.assertDraft(existing.status);
-    await this.prisma.contract.delete({ where: { id } });
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.auditLog.create({
+        data: {
+          entityType: 'CONTRACT',
+          entityId: id,
+          action: 'CONTRACT_DELETED',
+          actorId: createdBy,
+          actorType: 'USER',
+          metadata: { contractId: id, code: existing.code },
+        },
+      });
+      await transaction.contract.delete({ where: { id } });
+    });
   }
 
   async createVersion(
@@ -191,7 +234,7 @@ export class ContractsService {
                 where: { contractId },
                 _max: { versionNumber: true },
               });
-              return transaction.contractVersion.create({
+              const created = await transaction.contractVersion.create({
                 data: {
                   contractId,
                   createdBy,
@@ -203,6 +246,22 @@ export class ContractsService {
                 },
                 select: contractVersionSelect,
               });
+              await transaction.auditLog.create({
+                data: {
+                  entityType: 'CONTRACT_VERSION',
+                  entityId: created.id,
+                  action: 'CONTRACT_VERSION_CREATED',
+                  actorId: createdBy,
+                  actorType: 'USER',
+                  metadata: {
+                    contractId,
+                    versionNumber: created.versionNumber,
+                    fileHash: created.fileHash,
+                    changeNote: created.changeNote,
+                  },
+                },
+              });
+              return created;
             },
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
           );

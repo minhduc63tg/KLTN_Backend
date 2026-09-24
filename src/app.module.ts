@@ -12,6 +12,7 @@ import { QrModule } from './modules/qr/qr.module.js';
 import { SignersModule } from './modules/signers/signers.module.js';
 import { BlockchainModule } from './blockchain/blockchain.module.js';
 import { AiModule } from './modules/ai/ai.module.js';
+import { AuditLogsModule } from './modules/audit-logs/audit-logs.module.js';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { AiModule } from './modules/ai/ai.module.js';
     BlockchainModule,
     QrModule,
     AiModule,
+    AuditLogsModule,
   ],
 })
 export class AppModule {}

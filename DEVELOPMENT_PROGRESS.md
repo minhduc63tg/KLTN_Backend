@@ -454,7 +454,7 @@ These are tracked work, not completed functionality:
 - Reconciliation handles pending receipts, RPC errors, restarts, confirmation depth, reverted transactions, and event/storage mismatches. Dropped/replaced transactions and post-confirmation reorg audits still need an explicit policy.
 - Historical verification currently assumes one configured RPC can serve each stored `chainId`; multi-network operation needs a provider registry keyed by network/deployment.
 - Only the `INDIVIDUAL` strategy is implemented; fixed and adaptive batching remain pending.
-- Reminder and AuditLog tables exist, but reminder delivery, notifications, audit services, and related APIs are not implemented.
+- Reminder delivery and notifications are not implemented. Contract-scoped audit queries and the owner timeline API are implemented; broader operational/admin audit queries remain pending.
 - Contract/Appendix lifecycle operations for active, expiry, cancellation, archival, decline, and signing order are incomplete.
 - Password recovery, OTP resend, global rate limiting, private file delivery, malware scanning, and retention/cleanup policies are incomplete.
 - The health endpoint checks only the API process, not PostgreSQL, blockchain RPC, email, or storage readiness.
@@ -492,7 +492,8 @@ These are tracked work, not completed functionality:
 - [ ] Implement reminders, notification delivery, retry tracking, and scheduled expiry processing.
 - [x] Integrate Gemini through a dedicated provider and validate extracted structured JSON before saving it to `contracts.extracted_data`.
 - [ ] Add an explicit human review/apply workflow; AI output must never update authoritative contract fields automatically.
-- [ ] Implement reports, audit-log queries, and operational admin endpoints.
+- [x] Implement owner-scoped contract audit-log queries and the frontend contract timeline.
+- [ ] Implement reports and broader operational/admin audit endpoints.
 - [ ] Add forgot/reset password and registration OTP resend flows.
 
 ### 6.4 Production Hardening
@@ -622,3 +623,18 @@ document delivery remain parallel production-hardening items.
 - Backend strict typecheck and production build passed; 21 suites and 113 tests passed.
 - Frontend lint, strict typecheck, production build, and unit tests passed; 52 files and 154 tests passed.
 - A paid live Gemini call was intentionally not executed by the seed. Trigger it from a demo Contract Version page to review provider output and cache behavior.
+
+## Stage 6.4 Slice 1 — Contract Audit Log and Timeline
+
+- [x] Add authenticated owner-scoped `GET /api/v1/contracts/:contractId/audit-logs` with pagination, actor identity, metadata, and newest-first ordering.
+- [x] Include contract, Contract Version, Appendix, signer, AI extraction, signing evidence, and final-artifact events in one contract timeline.
+- [x] Record contract, version, Appendix, signer-management, invitation-renewal, and signing-start events atomically with their business mutation.
+- [x] Keep audit history append-only at the API layer; no update or delete endpoint is exposed.
+- [x] Add a frontend `Lịch sử` workspace tab with accessible timeline, empty/error/loading states, localized event descriptions, and pagination.
+
+### Validation — 2026-09-24
+
+- No database migration was required because the existing `audit_logs` table supports the timeline.
+- Backend strict typecheck passed; 23 suites and 121 tests passed.
+- Frontend lint and strict typecheck passed; 55 files and 157 tests passed; production build passed.
+- Existing records only appear when an older feature already emitted an audit event; the new coverage applies prospectively to newly executed mutations.

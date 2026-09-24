@@ -23,6 +23,7 @@ describe('SignersService', () => {
   const signerUpdate = jest.fn();
   const signerUpdateMany = jest.fn();
   const userFindUnique = jest.fn();
+  const auditLogCreate = jest.fn();
   const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
     callback({
       contract: {
@@ -30,6 +31,11 @@ describe('SignersService', () => {
         updateMany: contractUpdateMany,
       },
       contractVersion: { findFirst: contractVersionFindFirst },
+      contractSigner: {
+        create: signerCreate,
+        update: signerUpdate,
+      },
+      auditLog: { create: auditLogCreate },
     }),
   );
   const prisma = {
@@ -136,6 +142,12 @@ describe('SignersService', () => {
       result.invitationToken,
       expect.any(Date),
     );
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'SIGNER_ADDED',
+        actorId: ownerId,
+      }),
+    });
   });
 
   it('links a registered signer by normalized email without creating an invitation', async () => {
@@ -189,6 +201,12 @@ describe('SignersService', () => {
         status: ContractStatus.PENDING_SIGNATURE,
         signingVersionId: versionId,
       },
+    });
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        action: 'CONTRACT_SIGNING_STARTED',
+        entityId: contractId,
+      }),
     });
   });
 

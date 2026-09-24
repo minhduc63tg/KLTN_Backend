@@ -54,20 +54,37 @@ export class AppendicesService {
     const uploaded = await this.cloudinaryService.uploadAppendix(file);
 
     try {
-      const appendix = await this.prisma.appendix.create({
-        data: {
-          contractId,
-          createdBy,
-          code: dto.code.trim().toUpperCase(),
-          title: dto.title.trim(),
-          fileUrl: uploaded.secure_url,
-          fileHash,
-          filePublicId: uploaded.public_id,
-          ...(dto.effectiveDate
-            ? { effectiveDate: new Date(`${dto.effectiveDate}T00:00:00.000Z`) }
-            : {}),
-        },
-        select: appendixSelect,
+      const appendix = await this.prisma.$transaction(async (transaction) => {
+        const created = await transaction.appendix.create({
+          data: {
+            contractId,
+            createdBy,
+            code: dto.code.trim().toUpperCase(),
+            title: dto.title.trim(),
+            fileUrl: uploaded.secure_url,
+            fileHash,
+            filePublicId: uploaded.public_id,
+            ...(dto.effectiveDate
+              ? { effectiveDate: new Date(`${dto.effectiveDate}T00:00:00.000Z`) }
+              : {}),
+          },
+          select: appendixSelect,
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: 'APPENDIX',
+            entityId: created.id,
+            action: 'APPENDIX_CREATED',
+            actorId: createdBy,
+            actorType: 'USER',
+            metadata: {
+              contractId,
+              code: created.code,
+              fileHash: created.fileHash,
+            },
+          },
+        });
+        return created;
       });
       return AppendixResponseDto.fromRecord(appendix);
     } catch (error) {
@@ -147,27 +164,41 @@ export class AppendicesService {
     }
 
     try {
-      const appendix = await this.prisma.appendix.update({
-        where: { id },
-        data: {
-          ...(dto.code !== undefined ? { code: dto.code.trim().toUpperCase() } : {}),
-          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-          ...(uploaded && file
-            ? {
-                fileUrl: uploaded.secure_url,
-                fileHash: this.hashingService.hashBuffer(file.buffer),
-                filePublicId: uploaded.public_id,
-              }
-            : {}),
-          ...(dto.effectiveDate !== undefined
-            ? {
-                effectiveDate: dto.effectiveDate
-                  ? new Date(`${dto.effectiveDate}T00:00:00.000Z`)
-                  : null,
-              }
-            : {}),
-        },
-        select: appendixSelect,
+      const changedFields = [...Object.keys(dto), ...(file ? ['file'] : [])];
+      const appendix = await this.prisma.$transaction(async (transaction) => {
+        const updated = await transaction.appendix.update({
+          where: { id },
+          data: {
+            ...(dto.code !== undefined ? { code: dto.code.trim().toUpperCase() } : {}),
+            ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+            ...(uploaded && file
+              ? {
+                  fileUrl: uploaded.secure_url,
+                  fileHash: this.hashingService.hashBuffer(file.buffer),
+                  filePublicId: uploaded.public_id,
+                }
+              : {}),
+            ...(dto.effectiveDate !== undefined
+              ? {
+                  effectiveDate: dto.effectiveDate
+                    ? new Date(`${dto.effectiveDate}T00:00:00.000Z`)
+                    : null,
+                }
+              : {}),
+          },
+          select: appendixSelect,
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: 'APPENDIX',
+            entityId: id,
+            action: 'APPENDIX_UPDATED',
+            actorId: createdBy,
+            actorType: 'USER',
+            metadata: { contractId: existing.contractId, changedFields },
+          },
+        });
+        return updated;
       });
       if (uploaded && existing.filePublicId) {
         await this.deleteUploadedDocument(existing.filePublicId);
@@ -188,7 +219,22 @@ export class AppendicesService {
       });
     }
     await this.contractsService.assertOwnedDraft(existing.contractId, createdBy);
-    await this.prisma.appendix.delete({ where: { id } });
+    await this.prisma.$transaction(async (transaction) => {
+      await transaction.auditLog.create({
+        data: {
+          entityType: 'APPENDIX',
+          entityId: id,
+          action: 'APPENDIX_DELETED',
+          actorId: createdBy,
+          actorType: 'USER',
+          metadata: {
+            contractId: existing.contractId,
+            code: existing.code,
+          },
+        },
+      });
+      await transaction.appendix.delete({ where: { id } });
+    });
     if (existing.filePublicId) await this.deleteUploadedDocument(existing.filePublicId);
   }
 

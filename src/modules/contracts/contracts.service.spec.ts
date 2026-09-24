@@ -12,12 +12,17 @@ describe('ContractsService', () => {
   const contractFindFirst = jest.fn();
   const versionAggregate = jest.fn();
   const versionCreate = jest.fn();
+  const auditLogCreate = jest.fn();
   const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
     callback({
+      contract: {
+        create: contractCreate,
+      },
       contractVersion: {
         aggregate: versionAggregate,
         create: versionCreate,
       },
+      auditLog: { create: auditLogCreate },
     }),
   );
   const prisma = {
@@ -81,6 +86,14 @@ describe('ContractsService', () => {
     });
 
     expect(assertOwned).toHaveBeenCalledWith('304e89ca-0d25-42fd-b8b0-4ee12c5fd343', ownerId);
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entityType: 'CONTRACT',
+        entityId: contractId,
+        action: 'CONTRACT_CREATED',
+        actorId: ownerId,
+      }),
+    });
   });
 
   it('allocates the next version number inside a serializable transaction', async () => {
@@ -120,6 +133,13 @@ describe('ContractsService', () => {
     expect(versionCreate.mock.calls[0][0].data.fileHash).toBe(
       hashingService.hashBuffer(file.buffer),
     );
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entityType: 'CONTRACT_VERSION',
+        entityId: version.id,
+        action: 'CONTRACT_VERSION_CREATED',
+      }),
+    });
   });
 
   it('prevents adding versions to a non-draft contract', async () => {

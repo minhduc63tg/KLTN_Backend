@@ -12,6 +12,17 @@ describe('AppendicesService', () => {
   const appendixFindFirst = jest.fn();
   const appendixUpdate = jest.fn();
   const appendixDelete = jest.fn();
+  const auditLogCreate = jest.fn();
+  const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
+    callback({
+      appendix: {
+        create: appendixCreate,
+        update: appendixUpdate,
+        delete: appendixDelete,
+      },
+      auditLog: { create: auditLogCreate },
+    }),
+  );
   const prisma = {
     appendix: {
       create: appendixCreate,
@@ -19,6 +30,7 @@ describe('AppendicesService', () => {
       update: appendixUpdate,
       delete: appendixDelete,
     },
+    $transaction: transaction,
   } as unknown as PrismaService;
   const assertOwnedDraft = jest.fn();
   const contractsService = { assertOwnedDraft } as unknown as ContractsService;
@@ -85,6 +97,14 @@ describe('AppendicesService', () => {
         }),
       }),
     );
+    expect(auditLogCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entityType: 'APPENDIX',
+        entityId: appendixId,
+        action: 'APPENDIX_CREATED',
+        actorId: ownerId,
+      }),
+    });
   });
 
   it('replaces a draft appendix file and removes the previous raw resource', async () => {
