@@ -20,6 +20,7 @@ import {
 import { ContractVersionResponseDto } from './dto/contract-version-response.dto.js';
 import type { ListContractsQueryDto } from './dto/list-contracts-query.dto.js';
 import type { UpdateContractDto } from './dto/update-contract.dto.js';
+import { canManageAppendicesForContract } from './contract-appendix-policy.js';
 
 const contractSelect = {
   id: true,
@@ -332,6 +333,17 @@ export class ContractsService {
   async assertOwnedDraft(id: string, createdBy: string): Promise<void> {
     const contract = await this.findOwnedRecord(id, createdBy);
     this.assertDraft(contract.status);
+  }
+
+  async assertOwnedAppendicesEditable(id: string, createdBy: string): Promise<void> {
+    const contract = await this.findOwnedRecord(id, createdBy);
+    if (!canManageAppendicesForContract(contract.status)) {
+      throw new ConflictException({
+        message:
+          'Appendices cannot be created or changed while the contract is being signed, cancelled, or archived.',
+        code: 'CONTRACT_APPENDICES_NOT_EDITABLE',
+      });
+    }
   }
 
   private async findOwnedRecord(id: string, createdBy: string): Promise<ContractRecord> {

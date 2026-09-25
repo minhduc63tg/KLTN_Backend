@@ -43,7 +43,7 @@ export class ContractAppendicesController {
 
   @Post()
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 } }))
-  @ApiOperation({ summary: 'Upload and create an appendix under an owned draft contract' })
+  @ApiOperation({ summary: 'Upload and create an appendix under an eligible owned contract' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {

@@ -32,8 +32,10 @@ describe('AppendicesService', () => {
     },
     $transaction: transaction,
   } as unknown as PrismaService;
-  const assertOwnedDraft = jest.fn();
-  const contractsService = { assertOwnedDraft } as unknown as ContractsService;
+  const assertOwnedAppendicesEditable = jest.fn();
+  const contractsService = {
+    assertOwnedAppendicesEditable,
+  } as unknown as ContractsService;
   const hashingService = new HashingService();
   const uploadAppendix = jest.fn();
   const deleteDocument = jest.fn();
@@ -74,7 +76,7 @@ describe('AppendicesService', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('uploads and hashes appendix bytes on the server', async () => {
-    assertOwnedDraft.mockResolvedValue(undefined);
+    assertOwnedAppendicesEditable.mockResolvedValue(undefined);
     uploadAppendix.mockResolvedValue({
       secure_url: appendix.fileUrl,
       public_id: appendix.filePublicId,
@@ -109,7 +111,7 @@ describe('AppendicesService', () => {
 
   it('replaces a draft appendix file and removes the previous raw resource', async () => {
     appendixFindFirst.mockResolvedValue(appendix);
-    assertOwnedDraft.mockResolvedValue(undefined);
+    assertOwnedAppendicesEditable.mockResolvedValue(undefined);
     uploadAppendix.mockResolvedValue({
       secure_url: 'https://files.example.test/replacement.pdf',
       public_id: 'KLTN/appendices/replacement.pdf',
@@ -139,7 +141,7 @@ describe('AppendicesService', () => {
     await expect(
       service.update(appendixId, ownerId, { title: 'Changed title' }),
     ).rejects.toBeInstanceOf(ConflictException);
-    expect(assertOwnedDraft).not.toHaveBeenCalled();
+    expect(assertOwnedAppendicesEditable).not.toHaveBeenCalled();
     expect(uploadAppendix).not.toHaveBeenCalled();
   });
 });

@@ -34,6 +34,10 @@ import type { SignDocumentDto } from './dto/sign-document.dto.js';
 import { FinalArtifactsService } from '../final-artifacts/final-artifacts.service.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import {
+  APPENDIX_MANAGEABLE_CONTRACT_STATUSES,
+  canManageAppendicesForContract,
+} from '../contracts/contract-appendix-policy.js';
+import {
   CreateSignerResponseDto,
   type InvitationResponseDto,
   SignerResponseDto,
@@ -146,10 +150,16 @@ export class SignersService {
   ): Promise<CreateSignerResponseDto> {
     const appendix = await this.prisma.appendix.findFirst({
       where: { id: appendixId, contract: { createdBy: ownerId } },
-      select: { id: true, contractId: true, status: true },
+      select: {
+        id: true,
+        contractId: true,
+        status: true,
+        contract: { select: { status: true } },
+      },
     });
     if (!appendix) this.throwAppendixNotFound();
     this.assertAppendixDraft(appendix.status);
+    this.assertContractAllowsAppendixChanges(appendix.contract.status);
     return this.createSigner(appendix.contractId, appendix.id, ownerId, dto);
   }
 
@@ -249,6 +259,7 @@ export class SignersService {
     }
     if (signer.appendixId) {
       this.assertAppendixDraft(signer.appendix?.status);
+      this.assertContractAllowsAppendixChanges(signer.contract.status);
     } else {
       this.assertContractDraft(signer.contract.status);
     }
@@ -339,10 +350,16 @@ export class SignersService {
       async (transaction) => {
         const appendix = await transaction.appendix.findFirst({
           where: { id: appendixId, contract: { createdBy: ownerId } },
-          select: { contractId: true, status: true, _count: { select: { signers: true } } },
+          select: {
+            contractId: true,
+            status: true,
+            contract: { select: { status: true } },
+            _count: { select: { signers: true } },
+          },
         });
         if (!appendix) this.throwAppendixNotFound();
         this.assertAppendixDraft(appendix.status);
+        this.assertContractAllowsAppendixChanges(appendix.contract.status);
         if (appendix._count.signers === 0) {
           throw new ConflictException({
             message: 'Add at least one signer before requesting signatures.',
@@ -350,7 +367,11 @@ export class SignersService {
           });
         }
         const result = await transaction.appendix.updateMany({
-          where: { id: appendixId, status: AppendixStatus.DRAFT },
+          where: {
+            id: appendixId,
+            status: AppendixStatus.DRAFT,
+            contract: { status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] } },
+          },
           data: { status: AppendixStatus.PENDING_SIGNATURE },
         });
         if (result.count !== 1) this.throwSigningStateChanged();
@@ -986,6 +1007,16 @@ export class SignersService {
       throw new ConflictException({
         message: 'Signers can only be changed while the appendix is a draft.',
         code: 'APPENDIX_NOT_EDITABLE',
+      });
+    }
+  }
+
+  private assertContractAllowsAppendixChanges(status: ContractStatus): void {
+    if (!canManageAppendicesForContract(status)) {
+      throw new ConflictException({
+        message:
+          'Appendices cannot be created or changed while the contract is being signed, cancelled, or archived.',
+        code: 'CONTRACT_APPENDICES_NOT_EDITABLE',
       });
     }
   }

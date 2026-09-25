@@ -84,7 +84,7 @@ export class AppendixSignersController {
   constructor(private readonly signersService: SignersService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Add a signer to an owned draft appendix' })
+  @ApiOperation({ summary: 'Add a signer to an editable draft appendix' })
   @ApiCreatedResponse({ type: CreateSignerResponseDto })
   create(
     @Param('appendixId', new ParseUUIDPipe()) appendixId: string,

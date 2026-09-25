@@ -638,3 +638,19 @@ document delivery remain parallel production-hardening items.
 - Backend strict typecheck passed; 23 suites and 121 tests passed.
 - Frontend lint and strict typecheck passed; 55 files and 157 tests passed; production build passed.
 - Existing records only appear when an older feature already emitted an audit event; the new coverage applies prospectively to newly executed mutations.
+
+## Stage 6.4 Slice 2 — Post-sign Appendix Lifecycle
+
+- [x] Keep the signed base Contract, its frozen signing version, and completed Appendices immutable.
+- [x] Allow a new Appendix DRAFT under Contracts in DRAFT, SIGNED, ACTIVE, or EXPIRED status.
+- [x] Allow draft Appendix editing, deletion, signer management, and signing start under the same Contract-status policy.
+- [x] Block Appendix changes while base Contract signing is in progress and after the Contract is CANCELLED or ARCHIVED.
+- [x] Return stable CONTRACT_APPENDICES_NOT_EDITABLE errors and align Swagger descriptions.
+- [x] Align frontend routes, controls, and user-facing restriction messages with the backend policy.
+
+### Validation — 2026-09-25
+
+- No database migration was required; the existing Appendix lifecycle already provides an independent signing flow.
+- Backend strict typecheck and production build passed; 24 suites and 133 tests passed.
+- Frontend lint, strict typecheck, production build, and unit tests passed; 56 files and 165 tests passed.
+- Manual acceptance remains open for one complete signed Contract -> new draft Appendix -> Appendix signing -> signed Appendix flow with real storage and signing identities.

@@ -48,7 +48,7 @@ export class AppendicesService {
     file: Express.Multer.File,
     dto: CreateAppendixDto,
   ): Promise<AppendixResponseDto> {
-    await this.contractsService.assertOwnedDraft(contractId, createdBy);
+    await this.contractsService.assertOwnedAppendicesEditable(contractId, createdBy);
     this.hashingService.assertSupportedDocument(file.buffer);
     const fileHash = this.hashingService.hashBuffer(file.buffer);
     const uploaded = await this.cloudinaryService.uploadAppendix(file);
@@ -155,7 +155,7 @@ export class AppendicesService {
         code: 'APPENDIX_NOT_EDITABLE',
       });
     }
-    await this.contractsService.assertOwnedDraft(existing.contractId, createdBy);
+    await this.contractsService.assertOwnedAppendicesEditable(existing.contractId, createdBy);
 
     let uploaded: Awaited<ReturnType<CloudinaryService['uploadAppendix']>> | null = null;
     if (file) {
@@ -218,7 +218,7 @@ export class AppendicesService {
         code: 'APPENDIX_NOT_EDITABLE',
       });
     }
-    await this.contractsService.assertOwnedDraft(existing.contractId, createdBy);
+    await this.contractsService.assertOwnedAppendicesEditable(existing.contractId, createdBy);
     await this.prisma.$transaction(async (transaction) => {
       await transaction.auditLog.create({
         data: {

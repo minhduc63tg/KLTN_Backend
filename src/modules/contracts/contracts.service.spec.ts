@@ -155,4 +155,28 @@ describe('ContractsService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(transaction).not.toHaveBeenCalled();
   });
+
+  it('allows a signed contract to receive a new appendix draft', async () => {
+    contractFindFirst.mockResolvedValue({
+      ...draftContract,
+      status: ContractStatus.SIGNED,
+    });
+
+    await expect(
+      service.assertOwnedAppendicesEditable(contractId, ownerId),
+    ).resolves.toBeUndefined();
+  });
+
+  it('blocks appendix changes while the base contract signing is in progress', async () => {
+    contractFindFirst.mockResolvedValue({
+      ...draftContract,
+      status: ContractStatus.PENDING_SIGNATURE,
+    });
+
+    await expect(service.assertOwnedAppendicesEditable(contractId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'CONTRACT_APPENDICES_NOT_EDITABLE',
+      }),
+    });
+  });
 });

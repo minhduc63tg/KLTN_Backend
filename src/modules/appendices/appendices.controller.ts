@@ -51,7 +51,7 @@ export class AppendicesController {
 
   @Patch(':id')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 } }))
-  @ApiOperation({ summary: 'Update a draft appendix under a draft contract' })
+  @ApiOperation({ summary: 'Update an editable draft appendix' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -81,7 +81,7 @@ export class AppendicesController {
 
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete a draft appendix under a draft contract' })
+  @ApiOperation({ summary: 'Delete an editable draft appendix' })
   @ApiNoContentResponse()
   async remove(
     @Param('id', new ParseUUIDPipe()) id: string,

@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
+  AppendixStatus,
   ContractStatus,
   SignerStatus,
   SigningAuthorizationMethod,
@@ -18,6 +19,7 @@ describe('SignersService', () => {
   const contractFindFirst = jest.fn();
   const contractUpdateMany = jest.fn();
   const contractVersionFindFirst = jest.fn();
+  const appendixFindFirst = jest.fn();
   const signerCreate = jest.fn();
   const signerFindUnique = jest.fn();
   const signerUpdate = jest.fn();
@@ -41,6 +43,7 @@ describe('SignersService', () => {
   const prisma = {
     contract: { findFirst: contractFindFirst },
     contractVersion: { findFirst: contractVersionFindFirst },
+    appendix: { findFirst: appendixFindFirst },
     contractSigner: {
       create: signerCreate,
       findUnique: signerFindUnique,
@@ -97,6 +100,7 @@ describe('SignersService', () => {
   const contractId = 'c5ba98bd-0ab4-4658-af11-83dad186251b';
   const versionId = '9a988707-c34e-4558-b593-d86ca25abc18';
   const signerId = '4ad9ad1f-f663-49a6-b4f8-b3b73cbe3b38';
+  const appendixId = '8ecf2507-eb07-42bf-912e-a77124fc31b8';
   const baseSigner = {
     id: signerId,
     contractId,
@@ -172,6 +176,54 @@ describe('SignersService', () => {
         }),
       }),
     );
+  });
+
+  it('allows adding a signer to a draft appendix after the contract was signed', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      contractId,
+      status: AppendixStatus.DRAFT,
+      contract: { status: ContractStatus.SIGNED },
+    });
+    userFindUnique.mockResolvedValue({ id: ownerId });
+    signerCreate.mockResolvedValue({
+      ...baseSigner,
+      appendixId,
+      userId: ownerId,
+    });
+
+    const result = await service.createForAppendix(appendixId, ownerId, {
+      fullName: 'Appendix Signer',
+      email: 'appendix@example.com',
+    });
+
+    expect(result.signer.appendixId).toBe(appendixId);
+    expect(signerCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ contractId, appendixId }),
+      }),
+    );
+  });
+
+  it('blocks appendix signer changes while base contract signing is in progress', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      contractId,
+      status: AppendixStatus.DRAFT,
+      contract: { status: ContractStatus.PENDING_SIGNATURE },
+    });
+
+    await expect(
+      service.createForAppendix(appendixId, ownerId, {
+        fullName: 'Appendix Signer',
+        email: 'appendix@example.com',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'CONTRACT_APPENDICES_NOT_EDITABLE',
+      }),
+    });
+    expect(signerCreate).not.toHaveBeenCalled();
   });
 
   it('freezes the explicitly selected version when contract signing starts', async () => {
