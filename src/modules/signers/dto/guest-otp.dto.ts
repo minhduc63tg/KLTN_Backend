@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsString, Length, Matches, MaxLength } from 'class-validator';
+import { SigningDocumentResponseDto } from './signer-response.dto.js';
 
 export class RequestGuestOtpDto {
   @ApiProperty({ description: 'Opaque token from the signing invitation link' })
@@ -40,4 +41,7 @@ export class GuestSigningTokenResponseDto {
 
   @ApiPropertyOptional({ format: 'uuid', nullable: true })
   appendixId!: string | null;
+
+  @ApiProperty({ type: SigningDocumentResponseDto })
+  document!: SigningDocumentResponseDto;
 }

@@ -21,6 +21,7 @@ describe('SignersService', () => {
   const contractVersionFindFirst = jest.fn();
   const appendixFindFirst = jest.fn();
   const signerCreate = jest.fn();
+  const signerFindMany = jest.fn();
   const signerFindUnique = jest.fn();
   const signerUpdate = jest.fn();
   const signerUpdateMany = jest.fn();
@@ -46,6 +47,7 @@ describe('SignersService', () => {
     appendix: { findFirst: appendixFindFirst },
     contractSigner: {
       create: signerCreate,
+      findMany: signerFindMany,
       findUnique: signerFindUnique,
       update: signerUpdate,
       updateMany: signerUpdateMany,
@@ -78,9 +80,11 @@ describe('SignersService', () => {
   } as unknown as OtpService;
   const uploadSignatureImage = jest.fn();
   const deleteSignatureImage = jest.fn();
+  const downloadDocument = jest.fn();
   const cloudinaryService = {
     uploadSignatureImage,
     deleteSignatureImage,
+    downloadDocument,
   } as unknown as CloudinaryService;
   const ensureForTarget = jest.fn();
   const finalArtifactsService = {
@@ -341,6 +345,75 @@ describe('SignersService', () => {
         { ipAddress: '127.0.0.1', userAgent: 'Jest' },
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('returns the frozen document context and server-authoritative signing capability', async () => {
+    const fileHash = `0x${'a'.repeat(64)}`;
+    signerFindMany.mockResolvedValue([
+      {
+        ...baseSigner,
+        userId: ownerId,
+        contract: {
+          code: 'HD-001',
+          title: 'Service contract',
+          status: ContractStatus.PENDING_SIGNATURE,
+          signingVersionId: versionId,
+          signingVersion: {
+            id: versionId,
+            versionNumber: 2,
+            fileHash,
+            filePublicId: 'KLTN/contracts/source',
+          },
+        },
+        appendix: null,
+      },
+    ]);
+
+    const [assignment] = await service.listMine(ownerId);
+
+    expect(assignment.canSign).toBe(true);
+    expect(assignment.document).toEqual(
+      expect.objectContaining({
+        type: 'CONTRACT',
+        code: 'HD-001',
+        title: 'Service contract',
+        versionId,
+        versionNumber: 2,
+        fileHash,
+      }),
+    );
+  });
+
+  it('streams only the frozen bytes whose hash matches for the assigned account', async () => {
+    const file = Buffer.from('%PDF-1.7 signing document');
+    const fileHash = new HashingService().hashBuffer(file);
+    signerFindUnique.mockResolvedValue({
+      ...baseSigner,
+      userId: ownerId,
+      contract: {
+        code: 'HD-001',
+        title: 'Service contract',
+        status: ContractStatus.PENDING_SIGNATURE,
+        signingVersionId: versionId,
+        signingVersion: {
+          id: versionId,
+          versionNumber: 1,
+          fileHash,
+          filePublicId: 'KLTN/contracts/source',
+        },
+      },
+      appendix: null,
+    });
+    downloadDocument.mockResolvedValue(file);
+
+    const result = await service.getRegisteredSigningDocument(signerId, ownerId);
+
+    expect(downloadDocument).toHaveBeenCalledWith('KLTN/contracts/source');
+    expect(result).toEqual({
+      buffer: file,
+      mimeType: 'application/pdf',
+      fileName: `signing-document-${contractId}.pdf`,
+    });
   });
 
   it('persists immutable evidence and finalizes after the last registered signature', async () => {

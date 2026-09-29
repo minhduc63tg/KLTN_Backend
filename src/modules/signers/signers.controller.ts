@@ -4,6 +4,7 @@ import {
   Delete,
   FileTypeValidator,
   Get,
+  Headers,
   HttpCode,
   HttpStatus,
   MaxFileSizeValidator,
@@ -12,6 +13,8 @@ import {
   ParseUUIDPipe,
   Post,
   Req,
+  StreamableFile,
+  UnauthorizedException,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -26,6 +29,7 @@ import {
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
+  ApiProduces,
   ApiTags,
 } from '@nestjs/swagger';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
@@ -42,6 +46,7 @@ import { GuestSignDocumentDto, SignDocumentDto } from './dto/sign-document.dto.j
 import {
   CreateSignerResponseDto,
   InvitationResponseDto,
+  SigningAssignmentResponseDto,
   SignerResponseDto,
 } from './dto/signer-response.dto.js';
 import { StartContractSigningDto } from './dto/start-contract-signing.dto.js';
@@ -145,9 +150,24 @@ export class SignersController {
 
   @Get('me')
   @ApiOperation({ summary: 'List signer rows assigned to the current account' })
-  @ApiOkResponse({ type: [SignerResponseDto] })
-  listMine(@CurrentUser() user: AuthenticatedUser): Promise<SignerResponseDto[]> {
+  @ApiOkResponse({ type: [SigningAssignmentResponseDto] })
+  listMine(@CurrentUser() user: AuthenticatedUser): Promise<SigningAssignmentResponseDto[]> {
     return this.signersService.listMine(user.id);
+  }
+
+  @Get(':id/document')
+  @ApiOperation({ summary: 'View the frozen document assigned to the current signer account' })
+  @ApiProduces('application/pdf', 'image/png', 'image/jpeg')
+  @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
+  async viewDocument(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<StreamableFile> {
+    const file = await this.signersService.getRegisteredSigningDocument(id, user.id);
+    return new StreamableFile(file.buffer, {
+      type: file.mimeType,
+      disposition: `inline; filename=${file.fileName}`,
+    });
   }
 
   @Post(':id/invitation')
@@ -275,6 +295,28 @@ export class GuestSigningController {
     return this.signersService.signAsGuest(id, dto, file, {
       ipAddress: request.ip ?? request.socket.remoteAddress ?? null,
       userAgent: request.get('user-agent') ?? null,
+    });
+  }
+
+  @Get('signers/:id/document')
+  @ApiOperation({ summary: 'View the document authorized by a scoped guest signing token' })
+  @ApiProduces('application/pdf', 'image/png', 'image/jpeg')
+  @ApiOkResponse({ schema: { type: 'string', format: 'binary' } })
+  async viewDocument(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Headers('authorization') authorization?: string,
+  ): Promise<StreamableFile> {
+    const guestSigningToken = authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (!guestSigningToken) {
+      throw new UnauthorizedException({
+        message: 'A guest signing token is required.',
+        code: 'GUEST_SIGNING_TOKEN_INVALID',
+      });
+    }
+    const file = await this.signersService.getGuestSigningDocument(id, guestSigningToken);
+    return new StreamableFile(file.buffer, {
+      type: file.mimeType,
+      disposition: `inline; filename=${file.fileName}`,
     });
   }
 }

@@ -40,6 +40,8 @@ import {
 import {
   CreateSignerResponseDto,
   type InvitationResponseDto,
+  SigningAssignmentResponseDto,
+  type SigningDocumentResponseDto,
   SignerResponseDto,
   type SignerRecord,
 } from './dto/signer-response.dto.js';
@@ -64,6 +66,40 @@ const signerSelect = {
   updatedAt: true,
 } as const;
 
+const signingDocumentRelationsSelect = {
+  contract: {
+    select: {
+      code: true,
+      title: true,
+      status: true,
+      signingVersionId: true,
+      signingVersion: {
+        select: {
+          id: true,
+          versionNumber: true,
+          fileHash: true,
+          filePublicId: true,
+        },
+      },
+    },
+  },
+  appendix: {
+    select: {
+      id: true,
+      code: true,
+      title: true,
+      status: true,
+      fileHash: true,
+      filePublicId: true,
+    },
+  },
+} as const;
+
+const signingAssignmentSelect = {
+  ...signerSelect,
+  ...signingDocumentRelationsSelect,
+} as const;
+
 const invitationSignerSelect = {
   ...signerSelect,
   invitationTokenHash: true,
@@ -72,9 +108,12 @@ const invitationSignerSelect = {
   otpExpiresAt: true,
   otpAttemptCount: true,
   otpLastSentAt: true,
-  contract: { select: { status: true, signingVersionId: true } },
-  appendix: { select: { status: true } },
+  ...signingDocumentRelationsSelect,
 } as const;
+
+type SigningAssignmentRecord = Prisma.ContractSignerGetPayload<{
+  select: typeof signingAssignmentSelect;
+}>;
 
 type InvitationSigner = Prisma.ContractSignerGetPayload<{
   select: typeof invitationSignerSelect;
@@ -88,6 +127,12 @@ export interface SigningRequestEvidence {
 interface CompletedSigningTarget {
   contractId?: string;
   appendixId?: string;
+}
+
+export interface SigningDocumentFile {
+  buffer: Buffer;
+  mimeType: 'application/pdf' | 'image/png' | 'image/jpeg';
+  fileName: string;
 }
 
 @Injectable()
@@ -183,13 +228,80 @@ export class SignersService {
     return signers.map((signer) => SignerResponseDto.fromRecord(signer));
   }
 
-  async listMine(userId: string): Promise<SignerResponseDto[]> {
+  async listMine(userId: string): Promise<SigningAssignmentResponseDto[]> {
     const signers = await this.prisma.contractSigner.findMany({
       where: { userId },
-      select: signerSelect,
+      select: signingAssignmentSelect,
       orderBy: { createdAt: 'desc' },
     });
-    return signers.map((signer) => SignerResponseDto.fromRecord(signer));
+    return signers.map((signer) =>
+      SigningAssignmentResponseDto.fromAssignment(
+        signer,
+        this.toSigningDocument(signer),
+        signer.status === SignerStatus.PENDING && this.isSigningOpen(signer),
+      ),
+    );
+  }
+
+  async getRegisteredSigningDocument(
+    signerId: string,
+    userId: string,
+  ): Promise<SigningDocumentFile> {
+    const signer = await this.prisma.contractSigner.findUnique({
+      where: { id: signerId },
+      select: signingAssignmentSelect,
+    });
+    if (!signer) this.throwSignerNotFound();
+    if (!signer.userId || signer.userId !== userId) {
+      throw new ForbiddenException({
+        message: 'This signer row is not assigned to the current account.',
+        code: 'SIGNER_NOT_AUTHORIZED',
+      });
+    }
+    if (signer.status !== SignerStatus.PENDING) {
+      throw new ConflictException({
+        message: 'This signing assignment is no longer pending.',
+        code: 'SIGNER_NOT_PENDING',
+      });
+    }
+    this.assertSigningOpen(signer);
+    return this.downloadSigningDocument(signer);
+  }
+
+  async getGuestSigningDocument(
+    signerId: string,
+    guestSigningToken: string,
+  ): Promise<SigningDocumentFile> {
+    const payload = await this.verifyGuestSigningToken(guestSigningToken);
+    if (payload.signerId !== signerId || payload.sub !== signerId) {
+      throw new UnauthorizedException({
+        message: 'The guest signing token does not authorize this signer.',
+        code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID',
+      });
+    }
+    const signer = await this.prisma.contractSigner.findUnique({
+      where: { id: signerId },
+      select: signingAssignmentSelect,
+    });
+    if (!signer) this.throwSignerNotFound();
+    if (
+      signer.userId ||
+      signer.contractId !== payload.contractId ||
+      signer.appendixId !== payload.appendixId
+    ) {
+      throw new UnauthorizedException({
+        message: 'The guest signing token scope is invalid.',
+        code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID',
+      });
+    }
+    if (signer.status !== SignerStatus.OTP_VERIFIED) {
+      throw new ForbiddenException({
+        message: 'OTP verification is required before viewing this document.',
+        code: 'SIGNER_AUTHORIZATION_REQUIRED',
+      });
+    }
+    this.assertSigningOpen(signer);
+    return this.downloadSigningDocument(signer);
   }
 
   async renewInvitation(signerId: string, ownerId: string): Promise<InvitationResponseDto> {
@@ -513,6 +625,7 @@ export class SignersService {
       signerId: signer.id,
       contractId: signer.contractId,
       appendixId: signer.appendixId,
+      document: this.requireSigningDocument(signer),
     };
   }
 
@@ -907,6 +1020,107 @@ export class SignersService {
     }
   }
 
+  private toSigningDocument(signer: SigningAssignmentRecord): SigningDocumentResponseDto | null {
+    if (signer.appendixId) {
+      if (!signer.appendix) return null;
+      return {
+        type: 'APPENDIX',
+        id: signer.appendix.id,
+        contractId: signer.contractId,
+        contractCode: signer.contract.code,
+        contractTitle: signer.contract.title,
+        code: signer.appendix.code,
+        title: signer.appendix.title,
+        versionId: null,
+        versionNumber: null,
+        fileHash: signer.appendix.fileHash,
+      };
+    }
+
+    const version = signer.contract.signingVersion;
+    if (!version) return null;
+    return {
+      type: 'CONTRACT',
+      id: signer.contractId,
+      contractId: signer.contractId,
+      contractCode: signer.contract.code,
+      contractTitle: signer.contract.title,
+      code: signer.contract.code,
+      title: signer.contract.title,
+      versionId: version.id,
+      versionNumber: version.versionNumber,
+      fileHash: version.fileHash,
+    };
+  }
+
+  private requireSigningDocument(signer: SigningAssignmentRecord): SigningDocumentResponseDto {
+    const document = this.toSigningDocument(signer);
+    if (!document) {
+      throw new ConflictException({
+        message: 'The frozen signing document is unavailable.',
+        code: 'SIGNING_DOCUMENT_UNAVAILABLE',
+      });
+    }
+    return document;
+  }
+
+  private async downloadSigningDocument(
+    signer: SigningAssignmentRecord,
+  ): Promise<SigningDocumentFile> {
+    const document = this.requireSigningDocument(signer);
+    const publicId = signer.appendixId
+      ? signer.appendix?.filePublicId
+      : signer.contract.signingVersion?.filePublicId;
+    if (!publicId) {
+      throw new ConflictException({
+        message: 'The stored signing document is unavailable.',
+        code: 'SIGNING_DOCUMENT_FILE_UNAVAILABLE',
+      });
+    }
+
+    const buffer = await this.cloudinaryService.downloadDocument(publicId);
+    if (this.hashingService.hashBuffer(buffer) !== document.fileHash) {
+      throw new ConflictException({
+        message: 'The stored signing document does not match its frozen hash.',
+        code: 'DOCUMENT_HASH_MISMATCH',
+      });
+    }
+
+    const detectedType = this.hashingService.detectDocumentType(buffer);
+    const media = {
+      PDF: { mimeType: 'application/pdf', extension: 'pdf' },
+      PNG: { mimeType: 'image/png', extension: 'png' },
+      JPEG: { mimeType: 'image/jpeg', extension: 'jpg' },
+    } as const;
+    if (!detectedType) {
+      throw new UnsupportedMediaTypeException({
+        message: 'The stored signing document type is unsupported.',
+        code: 'DOCUMENT_FILE_TYPE_UNSUPPORTED',
+      });
+    }
+
+    return {
+      buffer,
+      mimeType: media[detectedType].mimeType,
+      fileName: `signing-document-${document.id}.${media[detectedType].extension}`,
+    };
+  }
+
+  private isSigningOpen(signer: {
+    appendixId: string | null;
+    contract: { status: ContractStatus; signingVersionId: string | null };
+    appendix: { status: AppendixStatus } | null;
+  }): boolean {
+    if (signer.appendixId) {
+      return signer.appendix?.status === AppendixStatus.PENDING_SIGNATURE;
+    }
+    return (
+      (signer.contract.status === ContractStatus.PENDING_SIGNATURE ||
+        signer.contract.status === ContractStatus.PARTIALLY_SIGNED) &&
+      Boolean(signer.contract.signingVersionId)
+    );
+  }
+
   private assertGuestInvitationUsable(signer: InvitationSigner): void {
     if (signer.userId) {
       throw new UnauthorizedException({
@@ -934,28 +1148,16 @@ export class SignersService {
     contract: { status: ContractStatus; signingVersionId: string | null };
     appendix: { status: AppendixStatus } | null;
   }): void {
-    if (signer.appendixId) {
-      if (signer.appendix?.status !== AppendixStatus.PENDING_SIGNATURE) {
+    if (!this.isSigningOpen(signer)) {
+      if (signer.appendixId) {
         throw new ConflictException({
           message: 'Appendix signing is not open.',
           code: 'APPENDIX_SIGNING_NOT_OPEN',
         });
       }
-      return;
-    }
-    if (
-      signer.contract.status !== ContractStatus.PENDING_SIGNATURE &&
-      signer.contract.status !== ContractStatus.PARTIALLY_SIGNED
-    ) {
       throw new ConflictException({
         message: 'Contract signing is not open.',
         code: 'CONTRACT_SIGNING_NOT_OPEN',
-      });
-    }
-    if (!signer.contract.signingVersionId) {
-      throw new ConflictException({
-        message: 'The contract has no frozen signing version.',
-        code: 'CONTRACT_SIGNING_VERSION_NOT_FROZEN',
       });
     }
   }

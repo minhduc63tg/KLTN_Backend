@@ -71,6 +71,61 @@ export class SignerResponseDto {
   }
 }
 
+export class SigningDocumentResponseDto {
+  @ApiProperty({ enum: ['CONTRACT', 'APPENDIX'] })
+  type!: 'CONTRACT' | 'APPENDIX';
+
+  @ApiProperty({ format: 'uuid' })
+  id!: string;
+
+  @ApiProperty({ format: 'uuid' })
+  contractId!: string;
+
+  @ApiProperty()
+  contractCode!: string;
+
+  @ApiProperty()
+  contractTitle!: string;
+
+  @ApiProperty()
+  code!: string;
+
+  @ApiProperty()
+  title!: string;
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  versionId!: string | null;
+
+  @ApiPropertyOptional({ minimum: 1, nullable: true })
+  versionNumber!: number | null;
+
+  @ApiProperty({
+    description: 'Canonical lowercase 0x-prefixed SHA-256 hash of the frozen document bytes',
+  })
+  fileHash!: string;
+}
+
+export class SigningAssignmentResponseDto extends SignerResponseDto {
+  @ApiPropertyOptional({ type: SigningDocumentResponseDto, nullable: true })
+  document!: SigningDocumentResponseDto | null;
+
+  @ApiProperty({
+    description: 'Authoritative indication that this assignment is currently open for signing',
+  })
+  canSign!: boolean;
+
+  static fromAssignment(
+    signer: SignerRecord,
+    document: SigningDocumentResponseDto | null,
+    canSign: boolean,
+  ): SigningAssignmentResponseDto {
+    return Object.assign(new SigningAssignmentResponseDto(), SignerResponseDto.fromRecord(signer), {
+      document,
+      canSign,
+    });
+  }
+}
+
 export class CreateSignerResponseDto {
   @ApiProperty({ type: SignerResponseDto })
   signer!: SignerResponseDto;
