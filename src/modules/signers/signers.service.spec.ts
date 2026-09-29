@@ -6,6 +6,7 @@ import { PrismaService } from '../../database/prisma.service.js';
 import {
   AppendixStatus,
   ContractStatus,
+  InvitationDeliveryStatus,
   SignerStatus,
   SigningAuthorizationMethod,
 } from '../../generated/prisma/enums.js';
@@ -20,7 +21,11 @@ describe('SignersService', () => {
   const contractUpdateMany = jest.fn();
   const contractVersionFindFirst = jest.fn();
   const appendixFindFirst = jest.fn();
+  const appendixUpdateMany = jest.fn();
   const signerCreate = jest.fn();
+  const signerCount = jest.fn();
+  const signerDeleteMany = jest.fn();
+  const signerFindFirst = jest.fn();
   const signerFindMany = jest.fn();
   const signerFindUnique = jest.fn();
   const signerUpdate = jest.fn();
@@ -34,9 +39,17 @@ describe('SignersService', () => {
         updateMany: contractUpdateMany,
       },
       contractVersion: { findFirst: contractVersionFindFirst },
+      appendix: {
+        findFirst: appendixFindFirst,
+        updateMany: appendixUpdateMany,
+      },
       contractSigner: {
+        count: signerCount,
         create: signerCreate,
+        deleteMany: signerDeleteMany,
+        findMany: signerFindMany,
         update: signerUpdate,
+        updateMany: signerUpdateMany,
       },
       auditLog: { create: auditLogCreate },
     }),
@@ -47,6 +60,7 @@ describe('SignersService', () => {
     appendix: { findFirst: appendixFindFirst },
     contractSigner: {
       create: signerCreate,
+      findFirst: signerFindFirst,
       findMany: signerFindMany,
       findUnique: signerFindUnique,
       update: signerUpdate,
@@ -114,15 +128,29 @@ describe('SignersService', () => {
     email: 'guest@example.com',
     signerRole: null,
     status: SignerStatus.PENDING,
+    invitationDeliveryStatus: InvitationDeliveryStatus.NOT_SENT,
+    invitationDeliveryAttempts: 0,
+    invitationDeliveryError: null,
+    invitationExpiresAt: null,
+    documentViewedAt: null,
+    viewedDocumentHash: null,
     signatureImageUrl: null,
     signedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    contractUpdateMany.mockResolvedValue({ count: 1 });
+    appendixUpdateMany.mockResolvedValue({ count: 1 });
+    signerCount.mockResolvedValue(1);
+    signerDeleteMany.mockResolvedValue({ count: 1 });
+    signerFindMany.mockResolvedValue([]);
+    signerUpdateMany.mockResolvedValue({ count: 1 });
+  });
 
-  it('returns a one-time invitation for a guest while storing only its hash', async () => {
+  it('queues a guest invitation until the signing process starts', async () => {
     contractFindFirst.mockResolvedValue({
       id: contractId,
       status: ContractStatus.DRAFT,
@@ -135,21 +163,16 @@ describe('SignersService', () => {
       email: 'guest@example.com',
     });
 
-    expect(result.invitationToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(result.invitationToken).toBeUndefined();
     expect(signerCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          invitationTokenHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+          invitationDeliveryStatus: InvitationDeliveryStatus.NOT_SENT,
         }),
       }),
     );
-    expect(JSON.stringify(signerCreate.mock.calls[0])).not.toContain(result.invitationToken);
-    expect(sendGuestInvitation).toHaveBeenCalledWith(
-      baseSigner.email,
-      baseSigner.fullName,
-      result.invitationToken,
-      expect.any(Date),
-    );
+    expect(signerCreate.mock.calls[0]?.[0].data.invitationTokenHash).toBeUndefined();
+    expect(sendGuestInvitation).not.toHaveBeenCalled();
     expect(auditLogCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
         action: 'SIGNER_ADDED',
@@ -230,15 +253,63 @@ describe('SignersService', () => {
     expect(signerCreate).not.toHaveBeenCalled();
   });
 
+  it('rejects adding a contract signer when signing wins after the draft precheck', async () => {
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+    });
+    userFindUnique.mockResolvedValue({ id: ownerId });
+    contractUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(
+      service.createForContract(contractId, ownerId, {
+        fullName: 'Late signer',
+        email: 'late@example.com',
+      }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CONTRACT_NOT_EDITABLE' }),
+    });
+    expect(signerCreate).not.toHaveBeenCalled();
+  });
+
+  it('rejects removing a signer when signing wins after the draft precheck', async () => {
+    signerFindFirst.mockResolvedValue({
+      ...baseSigner,
+      invitationTokenHash: null,
+      invitationExpiresAt: null,
+      otpHash: null,
+      otpExpiresAt: null,
+      otpAttemptCount: 0,
+      otpLastSentAt: null,
+      contract: {
+        status: ContractStatus.DRAFT,
+        signingVersionId: null,
+        signingVersion: null,
+      },
+      appendix: null,
+    });
+    contractUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.remove(signerId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CONTRACT_NOT_EDITABLE' }),
+    });
+    expect(signerDeleteMany).not.toHaveBeenCalled();
+  });
+
   it('freezes the explicitly selected version when contract signing starts', async () => {
     contractFindFirst.mockResolvedValue({
       id: contractId,
+      code: 'HD-001',
+      title: 'Service contract',
       status: ContractStatus.DRAFT,
       signingVersionId: null,
       _count: { signers: 2 },
     });
     contractVersionFindFirst.mockResolvedValue({ id: versionId });
     contractUpdateMany.mockResolvedValue({ count: 1 });
+    signerFindMany.mockResolvedValueOnce([
+      { id: signerId, email: baseSigner.email, fullName: baseSigner.fullName },
+    ]);
 
     await service.startContractSigning(contractId, ownerId, versionId);
 
@@ -264,6 +335,29 @@ describe('SignersService', () => {
         entityId: contractId,
       }),
     });
+    expect(signerCount).toHaveBeenCalledWith({
+      where: { contractId, appendixId: null },
+    });
+    expect(sendGuestInvitation).toHaveBeenCalledWith(
+      baseSigner.email,
+      baseSigner.fullName,
+      expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+      expect.any(Date),
+      {
+        type: 'CONTRACT',
+        code: 'HD-001',
+        title: 'Service contract',
+      },
+    );
+    expect(signerUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: signerId }),
+        data: expect.objectContaining({
+          invitationDeliveryStatus: InvitationDeliveryStatus.SENT,
+          invitationDeliveryAttempts: { increment: 1 },
+        }),
+      }),
+    );
   });
 
   it('rejects a signing version that does not belong to the contract', async () => {
@@ -279,6 +373,55 @@ describe('SignersService', () => {
       service.startContractSigning(contractId, ownerId, versionId),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(contractUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('locks the parent contract before freezing the appendix signer snapshot', async () => {
+    appendixFindFirst.mockResolvedValue({
+      id: appendixId,
+      contractId,
+      status: AppendixStatus.DRAFT,
+      contract: { status: ContractStatus.SIGNED },
+    });
+    signerCount.mockResolvedValueOnce(2);
+
+    await service.startAppendixSigning(appendixId, ownerId);
+
+    expect(contractUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: contractId,
+        createdBy: ownerId,
+        status: {
+          in: [
+            ContractStatus.DRAFT,
+            ContractStatus.SIGNED,
+            ContractStatus.ACTIVE,
+            ContractStatus.EXPIRED,
+          ],
+        },
+      },
+      data: { updatedAt: expect.any(Date) },
+    });
+    expect(appendixUpdateMany).toHaveBeenCalledWith({
+      where: {
+        id: appendixId,
+        status: AppendixStatus.DRAFT,
+        contract: {
+          status: {
+            in: [
+              ContractStatus.DRAFT,
+              ContractStatus.SIGNED,
+              ContractStatus.ACTIVE,
+              ContractStatus.EXPIRED,
+            ],
+          },
+        },
+      },
+      data: { status: AppendixStatus.PENDING_SIGNATURE },
+    });
+    expect(signerCount).toHaveBeenCalledWith({ where: { appendixId } });
+    expect(contractUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
+      appendixUpdateMany.mock.invocationCallOrder[0]!,
+    );
   });
 
   it('stores a keyed OTP hash and never the plaintext OTP', async () => {
@@ -416,6 +559,86 @@ describe('SignersService', () => {
     });
   });
 
+  it('serves the canonical final PDF to an assigned signer after signing', async () => {
+    const finalFile = Buffer.from('%PDF-1.7 final signed document');
+    const finalFileHash = new HashingService().hashBuffer(finalFile);
+    signerFindUnique.mockResolvedValue({
+      ...baseSigner,
+      userId: ownerId,
+      status: SignerStatus.SIGNED,
+      contract: {
+        code: 'HD-001',
+        title: 'Service contract',
+        status: ContractStatus.SIGNED,
+        signingVersionId: versionId,
+        signingVersion: {
+          id: versionId,
+          versionNumber: 1,
+          fileHash: `0x${'a'.repeat(64)}`,
+          filePublicId: 'KLTN/contracts/source',
+        },
+        finalArtifact: {
+          fileHash: finalFileHash,
+          filePublicId: 'KLTN/final-artifacts/final.pdf',
+        },
+      },
+      appendix: null,
+    });
+    downloadDocument.mockResolvedValue(finalFile);
+
+    const result = await service.getRegisteredSigningDocument(signerId, ownerId);
+
+    expect(downloadDocument).toHaveBeenCalledWith('KLTN/final-artifacts/final.pdf');
+    expect(result.fileName).toBe(`final-signed-${contractId}.pdf`);
+    expect(signerUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('rejects a direct signature when the frozen document was not acknowledged', async () => {
+    const signature = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const sourceDocumentHash = `0x${'a'.repeat(64)}`;
+    signerFindUnique.mockResolvedValue({ userId: ownerId });
+    uploadSignatureImage.mockResolvedValue({
+      secure_url: 'https://res.cloudinary.com/demo/image/upload/signature.png',
+      public_id: 'KLTN/signatures/unacknowledged',
+    });
+    transaction.mockImplementationOnce(async (callback: (client: unknown) => Promise<unknown>) =>
+      callback({
+        contractSigner: {
+          findUnique: jest.fn().mockResolvedValue({
+            ...baseSigner,
+            userId: ownerId,
+            documentViewedAt: null,
+            viewedDocumentHash: null,
+            contract: {
+              status: ContractStatus.PENDING_SIGNATURE,
+              signingVersionId: versionId,
+              signingVersion: { fileHash: sourceDocumentHash },
+            },
+            appendix: null,
+          }),
+        },
+      }),
+    );
+
+    await expect(
+      service.signAsRegistered(
+        signerId,
+        ownerId,
+        { consent: true },
+        { buffer: signature } as Express.Multer.File,
+        { ipAddress: '127.0.0.1', userAgent: 'Jest' },
+      ),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({
+        code: 'SIGNING_DOCUMENT_NOT_ACKNOWLEDGED',
+      }),
+    });
+    expect(deleteSignatureImage).toHaveBeenCalledWith('KLTN/signatures/unacknowledged');
+  });
+
   it('persists immutable evidence and finalizes after the last registered signature', async () => {
     const signature = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -427,6 +650,8 @@ describe('SignersService', () => {
     const signerTransactionFindUnique = jest.fn().mockResolvedValue({
       ...baseSigner,
       userId: ownerId,
+      documentViewedAt: new Date(),
+      viewedDocumentHash: sourceDocumentHash,
       contract: {
         status: ContractStatus.PENDING_SIGNATURE,
         signingVersionId: versionId,

@@ -20,6 +20,7 @@ describe('FinalArtifactsService', () => {
   const generatedAt = new Date('2026-09-15T00:00:00.000Z');
 
   const contractFindFirst = jest.fn();
+  const contractUpdateMany = jest.fn();
   const artifactCreate = jest.fn();
   const auditCreate = jest.fn();
   const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
@@ -29,7 +30,7 @@ describe('FinalArtifactsService', () => {
     }),
   );
   const prisma = {
-    contract: { findFirst: contractFindFirst },
+    contract: { findFirst: contractFindFirst, updateMany: contractUpdateMany },
     finalSignedArtifact: { findFirst: jest.fn() },
     $transaction: transaction,
   } as unknown as PrismaService;
@@ -55,6 +56,7 @@ describe('FinalArtifactsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers().setSystemTime(generatedAt);
+    contractUpdateMany.mockResolvedValue({ count: 1 });
     contractFindFirst.mockResolvedValue({
       id: contractId,
       code: 'HD-001',
@@ -166,5 +168,19 @@ describe('FinalArtifactsService', () => {
     });
     expect(createPdf).not.toHaveBeenCalled();
     expect(uploadFinalArtifact).not.toHaveBeenCalled();
+    expect(contractUpdateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: contractId },
+      data: expect.objectContaining({
+        finalizationStatus: 'PROCESSING',
+        finalizationAttempts: { increment: 1 },
+      }),
+    });
+    expect(contractUpdateMany).toHaveBeenLastCalledWith({
+      where: { id: contractId },
+      data: expect.objectContaining({
+        finalizationStatus: 'FAILED',
+        finalizationError: expect.any(String),
+      }),
+    });
   });
 });

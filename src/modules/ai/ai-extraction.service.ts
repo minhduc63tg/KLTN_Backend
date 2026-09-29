@@ -24,11 +24,12 @@ const contractVersionForExtractionSelect = {
   contractId: true,
   fileHash: true,
   filePublicId: true,
+  extractedData: true,
+  extractionRevision: true,
   contract: {
     select: {
       id: true,
       status: true,
-      extractedData: true,
     },
   },
 } as const;
@@ -71,7 +72,7 @@ export class AiExtractionService {
 
     if (!refresh) {
       const cached = this.readMatchingStoredExtraction(
-        version.contract.extractedData,
+        version.extractedData,
         version.id,
         version.fileHash,
       );
@@ -118,14 +119,20 @@ export class AiExtractionService {
     };
 
     await this.prisma.$transaction(async (transaction) => {
-      const update = await transaction.contract.updateMany({
+      const update = await transaction.contractVersion.updateMany({
         where: {
-          id: contractId,
-          createdBy: ownerId,
-          status: ContractStatus.DRAFT,
+          id: version.id,
+          contractId,
+          fileHash: version.fileHash,
+          extractionRevision: version.extractionRevision,
+          contract: {
+            createdBy: ownerId,
+            status: ContractStatus.DRAFT,
+          },
         },
         data: {
           extractedData: stored as unknown as Prisma.InputJsonObject,
+          extractionRevision: { increment: 1 },
         },
       });
       if (update.count !== 1) {
@@ -136,8 +143,8 @@ export class AiExtractionService {
       }
       await transaction.auditLog.create({
         data: {
-          entityType: 'CONTRACT',
-          entityId: contractId,
+          entityType: 'CONTRACT_VERSION',
+          entityId: version.id,
           action: 'CONTRACT_AI_EXTRACTION_SAVED',
           actorId: ownerId,
           actorType: 'USER',

@@ -6,6 +6,7 @@ export interface ContractVersionRecord {
   versionNumber: number;
   fileUrl: string;
   fileHash: string;
+  extractedData: unknown | null;
   changeNote: string | null;
   createdBy: string;
   createdAt: Date;
@@ -27,6 +28,9 @@ export class ContractVersionResponseDto {
   @ApiProperty()
   fileHash!: string;
 
+  @ApiPropertyOptional({ nullable: true, type: Object })
+  extractedData!: unknown | null;
+
   @ApiPropertyOptional({ nullable: true })
   changeNote!: string | null;
 
@@ -43,6 +47,7 @@ export class ContractVersionResponseDto {
       versionNumber: version.versionNumber,
       fileUrl: version.fileUrl,
       fileHash: version.fileHash,
+      extractedData: version.extractedData,
       changeNote: version.changeNote,
       createdBy: version.createdBy,
       createdAt: version.createdAt,

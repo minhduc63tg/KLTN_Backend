@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { SignerStatus } from '../../../generated/prisma/enums.js';
+import { InvitationDeliveryStatus, SignerStatus } from '../../../generated/prisma/enums.js';
 
 export interface SignerRecord {
   id: string;
@@ -11,6 +11,12 @@ export interface SignerRecord {
   signerRole: string | null;
   status: SignerStatus;
   signatureImageUrl: string | null;
+  invitationDeliveryStatus: InvitationDeliveryStatus;
+  invitationDeliveryAttempts: number;
+  invitationDeliveryError: string | null;
+  invitationExpiresAt: Date | null;
+  documentViewedAt: Date | null;
+  viewedDocumentHash: string | null;
   signedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -44,6 +50,24 @@ export class SignerResponseDto {
   @ApiPropertyOptional({ format: 'uri', nullable: true })
   signatureImageUrl!: string | null;
 
+  @ApiProperty({ enum: InvitationDeliveryStatus })
+  invitationDeliveryStatus!: InvitationDeliveryStatus;
+
+  @ApiProperty()
+  invitationDeliveryAttempts!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  invitationDeliveryError!: string | null;
+
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  invitationExpiresAt!: Date | null;
+
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  documentViewedAt!: Date | null;
+
+  @ApiPropertyOptional({ nullable: true })
+  viewedDocumentHash!: string | null;
+
   @ApiPropertyOptional({ format: 'date-time', nullable: true })
   signedAt!: Date | null;
 
@@ -64,6 +88,12 @@ export class SignerResponseDto {
       signerRole: signer.signerRole,
       status: signer.status,
       signatureImageUrl: signer.signatureImageUrl,
+      invitationDeliveryStatus: signer.invitationDeliveryStatus,
+      invitationDeliveryAttempts: signer.invitationDeliveryAttempts,
+      invitationDeliveryError: signer.invitationDeliveryError,
+      invitationExpiresAt: signer.invitationExpiresAt,
+      documentViewedAt: signer.documentViewedAt,
+      viewedDocumentHash: signer.viewedDocumentHash,
       signedAt: signer.signedAt,
       createdAt: signer.createdAt,
       updatedAt: signer.updatedAt,
@@ -145,4 +175,7 @@ export class InvitationResponseDto {
 
   @ApiProperty({ format: 'date-time' })
   invitationExpiresAt!: Date;
+
+  @ApiProperty({ enum: InvitationDeliveryStatus })
+  invitationDeliveryStatus!: InvitationDeliveryStatus;
 }

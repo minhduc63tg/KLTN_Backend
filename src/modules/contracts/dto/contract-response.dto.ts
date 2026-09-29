@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { ContractStatus } from '../../../generated/prisma/enums.js';
+import { ContractStatus, FinalizationStatus } from '../../../generated/prisma/enums.js';
 
 interface ContractPartnerRecord {
   id: string;
@@ -18,6 +18,9 @@ export interface ContractRecord {
   effectiveDate: Date | null;
   expiryDate: Date | null;
   extractedData: unknown | null;
+  finalizationStatus: FinalizationStatus;
+  finalizationAttempts: number;
+  finalizationError: string | null;
   createdAt: Date;
   updatedAt: Date;
   partner: ContractPartnerRecord | null;
@@ -66,6 +69,15 @@ export class ContractResponseDto {
   @ApiPropertyOptional({ type: 'object', nullable: true, additionalProperties: true })
   extractedData!: unknown | null;
 
+  @ApiProperty({ enum: FinalizationStatus })
+  finalizationStatus!: FinalizationStatus;
+
+  @ApiProperty()
+  finalizationAttempts!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  finalizationError!: string | null;
+
   @ApiPropertyOptional({ type: ContractPartnerDto, nullable: true })
   partner!: ContractPartnerDto | null;
 
@@ -93,6 +105,9 @@ export class ContractResponseDto {
       effectiveDate: contract.effectiveDate,
       expiryDate: contract.expiryDate,
       extractedData: contract.extractedData,
+      finalizationStatus: contract.finalizationStatus,
+      finalizationAttempts: contract.finalizationAttempts,
+      finalizationError: contract.finalizationError,
       partner: contract.partner,
       versionCount: contract._count.versions,
       appendixCount: contract._count.appendices,

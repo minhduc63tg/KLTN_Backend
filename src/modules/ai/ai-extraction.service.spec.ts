@@ -46,13 +46,15 @@ describe('AiExtractionService', () => {
   };
 
   const contractVersionFindFirst = jest.fn();
-  const contractUpdateMany = jest.fn();
+  const contractVersionUpdateMany = jest.fn();
   const auditLogCreate = jest.fn();
   const downloadDocument = jest.fn();
   const extractDocument = jest.fn();
   const prisma = {
-    contractVersion: { findFirst: contractVersionFindFirst },
-    contract: { updateMany: contractUpdateMany },
+    contractVersion: {
+      findFirst: contractVersionFindFirst,
+      updateMany: contractVersionUpdateMany,
+    },
     auditLog: { create: auditLogCreate },
     $transaction: jest.fn(async (callback: (transaction: unknown) => Promise<unknown>) =>
       callback(prisma),
@@ -74,10 +76,11 @@ describe('AiExtractionService', () => {
       contractId,
       fileHash,
       filePublicId: 'KLTN/contracts/source',
+      extractedData: null,
+      extractionRevision: 0,
       contract: {
         id: contractId,
         status: ContractStatus.DRAFT,
-        extractedData: null,
       },
     });
     downloadDocument.mockResolvedValue(fileBuffer);
@@ -85,7 +88,7 @@ describe('AiExtractionService', () => {
       output: extractedData,
       model: 'gemini-2.5-flash-001',
     });
-    contractUpdateMany.mockResolvedValue({ count: 1 });
+    contractVersionUpdateMany.mockResolvedValue({ count: 1 });
   });
 
   it('rehashes the managed source, validates AI output, and stores versioned JSON', async () => {
@@ -97,9 +100,15 @@ describe('AiExtractionService', () => {
       'application/pdf',
       `contract-version-${versionId}`,
     );
-    expect(contractUpdateMany).toHaveBeenCalledWith(
+    expect(contractVersionUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: contractId, createdBy: ownerId, status: ContractStatus.DRAFT },
+        where: expect.objectContaining({
+          id: versionId,
+          contractId,
+          fileHash,
+          extractionRevision: 0,
+          contract: { createdBy: ownerId, status: ContractStatus.DRAFT },
+        }),
         data: {
           extractedData: expect.objectContaining({
             schemaVersion: CONTRACT_EXTRACTION_SCHEMA_VERSION,
@@ -108,13 +117,14 @@ describe('AiExtractionService', () => {
             provider: 'gemini',
             data: expect.objectContaining({ documentTitle: 'Hợp đồng dịch vụ' }),
           }),
+          extractionRevision: { increment: 1 },
         },
       }),
     );
     expect(auditLogCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
-        entityType: 'CONTRACT',
-        entityId: contractId,
+        entityType: 'CONTRACT_VERSION',
+        entityId: versionId,
         action: 'CONTRACT_AI_EXTRACTION_SAVED',
         actorId: ownerId,
       }),
@@ -130,18 +140,19 @@ describe('AiExtractionService', () => {
       contractId,
       fileHash,
       filePublicId: 'KLTN/contracts/source',
+      extractedData: {
+        schemaVersion: CONTRACT_EXTRACTION_SCHEMA_VERSION,
+        sourceVersionId: versionId,
+        sourceFileHash: fileHash,
+        provider: 'gemini',
+        model: 'gemini-2.5-flash-001',
+        extractedAt: '2026-09-15T00:00:00.000Z',
+        data: extractedData,
+      },
+      extractionRevision: 1,
       contract: {
         id: contractId,
         status: ContractStatus.DRAFT,
-        extractedData: {
-          schemaVersion: CONTRACT_EXTRACTION_SCHEMA_VERSION,
-          sourceVersionId: versionId,
-          sourceFileHash: fileHash,
-          provider: 'gemini',
-          model: 'gemini-2.5-flash-001',
-          extractedAt: '2026-09-15T00:00:00.000Z',
-          data: extractedData,
-        },
       },
     });
 
@@ -150,7 +161,7 @@ describe('AiExtractionService', () => {
     expect(result.cached).toBe(true);
     expect(downloadDocument).not.toHaveBeenCalled();
     expect(extractDocument).not.toHaveBeenCalled();
-    expect(contractUpdateMany).not.toHaveBeenCalled();
+    expect(contractVersionUpdateMany).not.toHaveBeenCalled();
   });
 
   it('does not expose whether a non-owned contract version exists', async () => {
@@ -167,10 +178,11 @@ describe('AiExtractionService', () => {
       contractId,
       fileHash,
       filePublicId: 'KLTN/contracts/source',
+      extractedData: null,
+      extractionRevision: 0,
       contract: {
         id: contractId,
         status: ContractStatus.PENDING_SIGNATURE,
-        extractedData: null,
       },
     });
     await expect(
@@ -194,7 +206,7 @@ describe('AiExtractionService', () => {
     await expect(
       service.extractContractVersion(contractId, versionId, ownerId),
     ).rejects.toBeInstanceOf(BadGatewayException);
-    expect(contractUpdateMany).not.toHaveBeenCalled();
+    expect(contractVersionUpdateMany).not.toHaveBeenCalled();
 
     extractDocument.mockResolvedValue({ output: null, model: 'test-model' });
     await expect(
@@ -203,7 +215,7 @@ describe('AiExtractionService', () => {
   });
 
   it('does not persist stale output if the contract leaves draft state during extraction', async () => {
-    contractUpdateMany.mockResolvedValue({ count: 0 });
+    contractVersionUpdateMany.mockResolvedValue({ count: 0 });
 
     await expect(
       service.extractContractVersion(contractId, versionId, ownerId),

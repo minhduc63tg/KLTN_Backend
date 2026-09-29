@@ -1,8 +1,15 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  type OnApplicationBootstrap,
+  type OnApplicationShutdown,
+} from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { SignerStatus } from '../../generated/prisma/enums.js';
+import { FinalizationStatus, SignerStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import { CloudinaryService } from '../users/cloudinary.service.js';
 import {
@@ -70,13 +77,36 @@ type ArtifactTarget =
   | { appendixId: string; contractId?: never };
 
 @Injectable()
-export class FinalArtifactsService {
+export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicationShutdown {
+  private readonly logger = new Logger(FinalArtifactsService.name);
+  private readonly retryIntervalMs = 30_000;
+  private readonly staleProcessingMs = 5 * 60_000;
+  private readonly maxAutomaticAttempts = 5;
+  private retryTimer?: NodeJS.Timeout;
+  private initialRetryTimer?: NodeJS.Timeout;
+  private retryRunning = false;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly cloudinaryService: CloudinaryService,
     private readonly hashingService: HashingService,
     private readonly finalPdfService: FinalPdfService,
   ) {}
+
+  onApplicationBootstrap(): void {
+    this.initialRetryTimer = setTimeout(() => void this.retryPendingFinalizations(), 1_000);
+    this.initialRetryTimer.unref();
+    this.retryTimer = setInterval(
+      () => void this.retryPendingFinalizations(),
+      this.retryIntervalMs,
+    );
+    this.retryTimer.unref();
+  }
+
+  onApplicationShutdown(): void {
+    if (this.initialRetryTimer) clearTimeout(this.initialRetryTimer);
+    if (this.retryTimer) clearInterval(this.retryTimer);
+  }
 
   async getForContract(contractId: string, ownerId: string): Promise<FinalArtifactResponseDto> {
     const document = await this.loadContract(contractId, ownerId);
@@ -92,21 +122,162 @@ export class FinalArtifactsService {
     contractId: string,
     ownerId: string,
   ): Promise<FinalArtifactResponseDto> {
-    return this.generate(await this.loadContract(contractId, ownerId));
+    return this.finalize(await this.loadContract(contractId, ownerId));
   }
 
   async generateForAppendix(
     appendixId: string,
     ownerId: string,
   ): Promise<FinalArtifactResponseDto> {
-    return this.generate(await this.loadAppendix(appendixId, ownerId));
+    return this.finalize(await this.loadAppendix(appendixId, ownerId));
   }
 
   async ensureForTarget(target: ArtifactTarget): Promise<void> {
     const document = target.contractId
       ? await this.loadContract(target.contractId)
       : await this.loadAppendix(target.appendixId!);
-    await this.generate(document);
+    await this.finalize(document);
+  }
+
+  private async retryPendingFinalizations(): Promise<void> {
+    if (this.retryRunning) return;
+    this.retryRunning = true;
+    try {
+      const [contracts, appendices] = await Promise.all([
+        this.prisma.contract.findMany({
+          where: {
+            finalizationStatus: {
+              in: [
+                FinalizationStatus.PENDING,
+                FinalizationStatus.PROCESSING,
+                FinalizationStatus.FAILED,
+              ],
+            },
+            finalizationAttempts: { lt: this.maxAutomaticAttempts },
+          },
+          select: {
+            id: true,
+            finalizationStatus: true,
+            finalizationAttempts: true,
+            updatedAt: true,
+          },
+          orderBy: { updatedAt: 'asc' },
+          take: 20,
+        }),
+        this.prisma.appendix.findMany({
+          where: {
+            finalizationStatus: {
+              in: [
+                FinalizationStatus.PENDING,
+                FinalizationStatus.PROCESSING,
+                FinalizationStatus.FAILED,
+              ],
+            },
+            finalizationAttempts: { lt: this.maxAutomaticAttempts },
+          },
+          select: {
+            id: true,
+            finalizationStatus: true,
+            finalizationAttempts: true,
+            updatedAt: true,
+          },
+          orderBy: { updatedAt: 'asc' },
+          take: 20,
+        }),
+      ]);
+
+      const now = Date.now();
+      for (const contract of contracts) {
+        if (!this.isRetryDue(contract, now)) continue;
+        await this.retryTarget({ contractId: contract.id });
+      }
+      for (const appendix of appendices) {
+        if (!this.isRetryDue(appendix, now)) continue;
+        await this.retryTarget({ appendixId: appendix.id });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Unable to scan pending final artifacts: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    } finally {
+      this.retryRunning = false;
+    }
+  }
+
+  private isRetryDue(
+    document: {
+      finalizationStatus: FinalizationStatus;
+      finalizationAttempts: number;
+      updatedAt: Date;
+    },
+    now: number,
+  ): boolean {
+    const age = now - document.updatedAt.getTime();
+    if (document.finalizationStatus === FinalizationStatus.PENDING) return true;
+    if (document.finalizationStatus === FinalizationStatus.PROCESSING) {
+      return age >= this.staleProcessingMs;
+    }
+    const delay = Math.min(
+      this.retryIntervalMs * 2 ** Math.max(document.finalizationAttempts - 1, 0),
+      30 * 60_000,
+    );
+    return age >= delay;
+  }
+
+  private async retryTarget(target: ArtifactTarget): Promise<void> {
+    try {
+      await this.ensureForTarget(target);
+    } catch (error) {
+      const id = target.contractId ?? target.appendixId;
+      this.logger.warn(
+        `Automatic final artifact retry failed for ${id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  private async finalize(document: ReadyDocument): Promise<FinalArtifactResponseDto> {
+    await this.updateFinalizationState(document, FinalizationStatus.PROCESSING, null, true);
+    try {
+      const artifact = await this.generate(document);
+      await this.updateFinalizationState(document, FinalizationStatus.READY, null);
+      return artifact;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown finalization error.';
+      await this.updateFinalizationState(
+        document,
+        FinalizationStatus.FAILED,
+        message.slice(0, 4_000),
+      );
+      throw error;
+    }
+  }
+
+  private async updateFinalizationState(
+    document: ReadyDocument,
+    status: FinalizationStatus,
+    error: string | null,
+    incrementAttempts = false,
+  ): Promise<void> {
+    const data = {
+      finalizationStatus: status,
+      finalizationError: error,
+      ...(incrementAttempts ? { finalizationAttempts: { increment: 1 } } : {}),
+    };
+    if (document.targetType === 'CONTRACT') {
+      await this.prisma.contract.updateMany({
+        where: { id: document.id },
+        data,
+      });
+    } else {
+      await this.prisma.appendix.updateMany({
+        where: { id: document.id },
+        data,
+      });
+    }
   }
 
   private async loadContract(contractId: string, ownerId?: string): Promise<ReadyDocument> {

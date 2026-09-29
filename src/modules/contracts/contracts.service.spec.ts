@@ -10,6 +10,9 @@ import { ContractsService } from './contracts.service.js';
 describe('ContractsService', () => {
   const contractCreate = jest.fn();
   const contractFindFirst = jest.fn();
+  const contractFindUniqueOrThrow = jest.fn();
+  const contractUpdateMany = jest.fn();
+  const contractDeleteMany = jest.fn();
   const versionAggregate = jest.fn();
   const versionCreate = jest.fn();
   const auditLogCreate = jest.fn();
@@ -17,6 +20,9 @@ describe('ContractsService', () => {
     callback({
       contract: {
         create: contractCreate,
+        deleteMany: contractDeleteMany,
+        findUniqueOrThrow: contractFindUniqueOrThrow,
+        updateMany: contractUpdateMany,
       },
       contractVersion: {
         aggregate: versionAggregate,
@@ -61,7 +67,11 @@ describe('ContractsService', () => {
     _count: { versions: 0, appendices: 0 },
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    contractUpdateMany.mockResolvedValue({ count: 1 });
+    contractDeleteMany.mockResolvedValue({ count: 1 });
+  });
 
   it('rejects an expiry date before the effective date', async () => {
     await expect(
@@ -106,6 +116,7 @@ describe('ContractsService', () => {
       fileUrl: 'https://files.example.test/contract.pdf',
       fileHash: `0x${'a'.repeat(64)}`,
       filePublicId: 'KLTN/contracts/version-3.pdf',
+      extractedData: null,
       changeNote: null,
       createdBy: ownerId,
       createdAt: new Date(),
@@ -140,6 +151,28 @@ describe('ContractsService', () => {
         action: 'CONTRACT_VERSION_CREATED',
       }),
     });
+  });
+
+  it('rejects an update when signing starts after the draft precheck', async () => {
+    contractFindFirst.mockResolvedValue(draftContract);
+    contractUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(
+      service.update(contractId, ownerId, { title: 'Changed contract' }),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CONTRACT_NOT_EDITABLE' }),
+    });
+    expect(contractFindUniqueOrThrow).not.toHaveBeenCalled();
+  });
+
+  it('rejects a delete when signing starts after the draft precheck', async () => {
+    contractFindFirst.mockResolvedValue(draftContract);
+    contractDeleteMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.remove(contractId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'CONTRACT_NOT_EDITABLE' }),
+    });
+    expect(auditLogCreate).not.toHaveBeenCalled();
   });
 
   it('prevents adding versions to a non-draft contract', async () => {

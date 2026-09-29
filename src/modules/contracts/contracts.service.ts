@@ -33,6 +33,9 @@ const contractSelect = {
   effectiveDate: true,
   expiryDate: true,
   extractedData: true,
+  finalizationStatus: true,
+  finalizationAttempts: true,
+  finalizationError: true,
   createdAt: true,
   updatedAt: true,
   partner: { select: { id: true, name: true, email: true } },
@@ -46,6 +49,7 @@ const contractVersionSelect = {
   fileUrl: true,
   fileHash: true,
   filePublicId: true,
+  extractedData: true,
   changeNote: true,
   createdBy: true,
   createdAt: true,
@@ -170,48 +174,65 @@ export class ContractsService {
     this.assertDateOrder(effectiveDate, expiryDate);
 
     const changedFields = Object.keys(dto);
-    const contract = await this.prisma.$transaction(async (transaction) => {
-      const updated = await transaction.contract.update({
-        where: { id },
-        data: {
-          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-          ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
-          ...(dto.effectiveDate !== undefined ? { effectiveDate } : {}),
-          ...(dto.expiryDate !== undefined ? { expiryDate } : {}),
+    const contract = await this.prisma
+      .$transaction(
+        async (transaction) => {
+          const changed = await transaction.contract.updateMany({
+            where: { id, createdBy, status: ContractStatus.DRAFT },
+            data: {
+              ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+              ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
+              ...(dto.effectiveDate !== undefined ? { effectiveDate } : {}),
+              ...(dto.expiryDate !== undefined ? { expiryDate } : {}),
+            },
+          });
+          if (changed.count !== 1) this.assertDraft(ContractStatus.PENDING_SIGNATURE);
+          const updated = await transaction.contract.findUniqueOrThrow({
+            where: { id },
+            select: contractSelect,
+          });
+          await transaction.auditLog.create({
+            data: {
+              entityType: 'CONTRACT',
+              entityId: id,
+              action: 'CONTRACT_UPDATED',
+              actorId: createdBy,
+              actorType: 'USER',
+              metadata: { contractId: id, changedFields },
+            },
+          });
+          return updated;
         },
-        select: contractSelect,
-      });
-      await transaction.auditLog.create({
-        data: {
-          entityType: 'CONTRACT',
-          entityId: id,
-          action: 'CONTRACT_UPDATED',
-          actorId: createdBy,
-          actorType: 'USER',
-          metadata: { contractId: id, changedFields },
-        },
-      });
-      return updated;
-    });
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+      .catch((error: unknown) => this.rethrowContractStateConflict(error));
     return ContractResponseDto.fromRecord(contract as ContractRecord);
   }
 
   async remove(id: string, createdBy: string): Promise<void> {
     const existing = await this.findOwnedRecord(id, createdBy);
     this.assertDraft(existing.status);
-    await this.prisma.$transaction(async (transaction) => {
-      await transaction.auditLog.create({
-        data: {
-          entityType: 'CONTRACT',
-          entityId: id,
-          action: 'CONTRACT_DELETED',
-          actorId: createdBy,
-          actorType: 'USER',
-          metadata: { contractId: id, code: existing.code },
+    await this.prisma
+      .$transaction(
+        async (transaction) => {
+          const deleted = await transaction.contract.deleteMany({
+            where: { id, createdBy, status: ContractStatus.DRAFT },
+          });
+          if (deleted.count !== 1) this.assertDraft(ContractStatus.PENDING_SIGNATURE);
+          await transaction.auditLog.create({
+            data: {
+              entityType: 'CONTRACT',
+              entityId: id,
+              action: 'CONTRACT_DELETED',
+              actorId: createdBy,
+              actorType: 'USER',
+              metadata: { contractId: id, code: existing.code },
+            },
+          });
         },
-      });
-      await transaction.contract.delete({ where: { id } });
-    });
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      )
+      .catch((error: unknown) => this.rethrowContractStateConflict(error));
   }
 
   async createVersion(
@@ -231,6 +252,11 @@ export class ContractsService {
         try {
           const version = await this.prisma.$transaction(
             async (transaction) => {
+              const locked = await transaction.contract.updateMany({
+                where: { id: contractId, createdBy, status: ContractStatus.DRAFT },
+                data: { updatedAt: new Date() },
+              });
+              if (locked.count !== 1) this.assertDraft(ContractStatus.PENDING_SIGNATURE);
               const aggregate = await transaction.contractVersion.aggregate({
                 where: { contractId },
                 _max: { versionNumber: true },
@@ -387,6 +413,16 @@ export class ContractsService {
       throw new ConflictException({
         message: 'A contract with this code already exists.',
         code: 'CONTRACT_CODE_ALREADY_EXISTS',
+      });
+    }
+    throw error;
+  }
+
+  private rethrowContractStateConflict(error: unknown): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      throw new ConflictException({
+        message: 'The contract changed while this operation was running. Please retry.',
+        code: 'CONTRACT_STATE_CHANGED',
       });
     }
     throw error;

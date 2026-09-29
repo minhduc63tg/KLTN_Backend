@@ -11,15 +11,19 @@ describe('AppendicesService', () => {
   const appendixCreate = jest.fn();
   const appendixFindFirst = jest.fn();
   const appendixUpdate = jest.fn();
+  const appendixUpdateMany = jest.fn();
   const appendixDelete = jest.fn();
+  const contractUpdateMany = jest.fn();
   const auditLogCreate = jest.fn();
   const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
     callback({
       appendix: {
         create: appendixCreate,
         update: appendixUpdate,
+        updateMany: appendixUpdateMany,
         delete: appendixDelete,
       },
+      contract: { updateMany: contractUpdateMany },
       auditLog: { create: auditLogCreate },
     }),
   );
@@ -73,7 +77,11 @@ describe('AppendicesService', () => {
     updatedAt: new Date(),
   };
 
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    contractUpdateMany.mockResolvedValue({ count: 1 });
+    appendixUpdateMany.mockResolvedValue({ count: 1 });
+  });
 
   it('uploads and hashes appendix bytes on the server', async () => {
     assertOwnedAppendicesEditable.mockResolvedValue(undefined);
@@ -143,5 +151,36 @@ describe('AppendicesService', () => {
     ).rejects.toBeInstanceOf(ConflictException);
     expect(assertOwnedAppendicesEditable).not.toHaveBeenCalled();
     expect(uploadAppendix).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replacement and removes only the new upload when signing wins the race', async () => {
+    appendixFindFirst.mockResolvedValue(appendix);
+    assertOwnedAppendicesEditable.mockResolvedValue(undefined);
+    uploadAppendix.mockResolvedValue({
+      secure_url: 'https://files.example.test/replacement.pdf',
+      public_id: 'KLTN/appendices/replacement.pdf',
+    });
+    appendixUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.update(appendixId, ownerId, {}, file)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'APPENDIX_NOT_EDITABLE' }),
+    });
+
+    expect(appendixUpdate).not.toHaveBeenCalled();
+    expect(deleteDocument).toHaveBeenCalledWith('KLTN/appendices/replacement.pdf');
+    expect(deleteDocument).not.toHaveBeenCalledWith(appendix.filePublicId);
+  });
+
+  it('rejects deletion when signing wins after the draft precheck', async () => {
+    appendixFindFirst.mockResolvedValue(appendix);
+    assertOwnedAppendicesEditable.mockResolvedValue(undefined);
+    appendixUpdateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(service.remove(appendixId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'APPENDIX_NOT_EDITABLE' }),
+    });
+
+    expect(appendixDelete).not.toHaveBeenCalled();
+    expect(deleteDocument).not.toHaveBeenCalled();
   });
 });

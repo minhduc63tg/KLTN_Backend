@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { AppendixStatus } from '../../../generated/prisma/enums.js';
+import { AppendixStatus, FinalizationStatus } from '../../../generated/prisma/enums.js';
 
 export interface AppendixRecord {
   id: string;
@@ -10,6 +10,9 @@ export interface AppendixRecord {
   fileUrl: string;
   fileHash: string;
   effectiveDate: Date | null;
+  finalizationStatus: FinalizationStatus;
+  finalizationAttempts: number;
+  finalizationError: string | null;
   createdBy: string;
   createdAt: Date;
   updatedAt: Date;
@@ -40,6 +43,15 @@ export class AppendixResponseDto {
   @ApiPropertyOptional({ format: 'date', nullable: true })
   effectiveDate!: Date | null;
 
+  @ApiProperty({ enum: FinalizationStatus })
+  finalizationStatus!: FinalizationStatus;
+
+  @ApiProperty()
+  finalizationAttempts!: number;
+
+  @ApiPropertyOptional({ nullable: true })
+  finalizationError!: string | null;
+
   @ApiProperty({ format: 'uuid' })
   createdBy!: string;
 
@@ -59,6 +71,9 @@ export class AppendixResponseDto {
       fileUrl: appendix.fileUrl,
       fileHash: appendix.fileHash,
       effectiveDate: appendix.effectiveDate,
+      finalizationStatus: appendix.finalizationStatus,
+      finalizationAttempts: appendix.finalizationAttempts,
+      finalizationError: appendix.finalizationError,
       createdBy: appendix.createdBy,
       createdAt: appendix.createdAt,
       updatedAt: appendix.updatedAt,
