@@ -1,6 +1,17 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { PDFDocument, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { HashingService } from '../hashing/hashing.service.js';
+
+const require = createRequire(import.meta.url);
+const REGULAR_FONT_PATH = require.resolve(
+  '@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff',
+);
+const BOLD_FONT_PATH = require.resolve(
+  '@fontsource/noto-sans/files/noto-sans-latin-ext-700-normal.woff',
+);
 
 export interface FinalPdfSignatureInput {
   signerId: string;
@@ -35,7 +46,9 @@ export class FinalPdfService {
   async create(input: FinalPdfInput): Promise<Buffer> {
     const pdf = await PDFDocument.create();
     pdf.setTitle(`Final signed ${input.documentType.toLowerCase()} ${input.documentCode}`);
-    pdf.setSubject('Canonical signed artifact with embedded signing evidence');
+    pdf.setSubject(
+      'Electronic-signature evidence package; not a certificate-based PAdES signature',
+    );
     pdf.setAuthor('Electronic Contract System');
     pdf.setCreator('Electronic Contract Backend');
     pdf.setProducer('pdf-lib');
@@ -43,8 +56,14 @@ export class FinalPdfService {
     pdf.setModificationDate(input.generatedAt);
 
     await this.appendSource(pdf, input.sourceBytes);
-    const font = await pdf.embedFont(StandardFonts.Helvetica);
-    const boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
+    await this.attachExactSource(pdf, input.sourceBytes, input.generatedAt);
+    pdf.registerFontkit(fontkit);
+    const [regularBytes, boldBytes] = await Promise.all([
+      readFile(REGULAR_FONT_PATH),
+      readFile(BOLD_FONT_PATH),
+    ]);
+    const font = await pdf.embedFont(regularBytes, { subset: true });
+    const boldFont = await pdf.embedFont(boldBytes, { subset: true });
     await this.appendSummaryPage(pdf, font, boldFont, input);
     for (const signature of input.signatures) {
       await this.appendSignaturePage(pdf, font, boldFont, signature);
@@ -58,6 +77,27 @@ export class FinalPdfService {
     });
 
     return Buffer.from(await pdf.save({ useObjectStreams: false }));
+  }
+
+  private async attachExactSource(
+    pdf: PDFDocument,
+    sourceBytes: Buffer,
+    generatedAt: Date,
+  ): Promise<void> {
+    const sourceType = this.hashingService.detectDocumentType(sourceBytes);
+    if (!sourceType) return;
+    const file = {
+      PDF: { name: 'source-document.pdf', mimeType: 'application/pdf' },
+      PNG: { name: 'source-document.png', mimeType: 'image/png' },
+      JPEG: { name: 'source-document.jpg', mimeType: 'image/jpeg' },
+    }[sourceType];
+    if (!file) return;
+    await pdf.attach(sourceBytes, file.name, {
+      mimeType: file.mimeType,
+      description: 'Exact frozen source bytes used to produce this evidence package',
+      creationDate: generatedAt,
+      modificationDate: generatedAt,
+    });
   }
 
   private async appendSource(pdf: PDFDocument, sourceBytes: Buffer): Promise<void> {
@@ -112,7 +152,7 @@ export class FinalPdfService {
       ['Document type', input.documentType],
       ['Document ID', input.documentId],
       ['Code', input.documentCode],
-      ['Title (JSON escaped)', this.asciiJson(input.documentTitle)],
+      ['Title', input.documentTitle],
       ['Generated at', input.generatedAt.toISOString()],
       ['Source SHA-256', input.sourceFileHash],
       ['Evidence SHA-256', input.evidenceHash],
@@ -126,7 +166,7 @@ export class FinalPdfService {
       page,
       font,
       9,
-      'The exact UTF-8 evidence manifest is embedded as signing-evidence.json. The PDF hash is computed after this document is finalized and stored by the backend.',
+      'The exact source file and UTF-8 evidence manifest are embedded as attachments. This package records electronic-signature evidence; it is not a certificate-based PAdES digital signature. The PDF hash is computed after finalization and stored by the backend.',
       y - 12,
     );
   }
@@ -143,9 +183,9 @@ export class FinalPdfService {
     y -= 8;
     const values = [
       ['Signer ID', signature.signerId],
-      ['Name (JSON escaped)', this.asciiJson(signature.fullName)],
-      ['Email', this.asciiJson(signature.email)],
-      ['Role (JSON escaped)', this.asciiJson(signature.signerRole ?? '')],
+      ['Name', signature.fullName],
+      ['Email', signature.email],
+      ['Role', signature.signerRole ?? ''],
       ['Signed at', signature.signedAt],
       ['Authorization', signature.authorizationMethod],
       ['Source SHA-256', signature.sourceDocumentHash],
@@ -207,12 +247,5 @@ export class FinalPdfService {
     }
     if (line) page.drawText(line, { x: 54, y, size, font });
     return y - size - 4;
-  }
-
-  private asciiJson(value: string): string {
-    return JSON.stringify(value).replace(
-      /[\u007f-\uffff]/g,
-      (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
-    );
   }
 }

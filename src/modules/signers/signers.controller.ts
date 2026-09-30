@@ -12,6 +12,7 @@ import {
   ParseFilePipe,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   StreamableFile,
   UnauthorizedException,
@@ -46,9 +47,11 @@ import { GuestSignDocumentDto, SignDocumentDto } from './dto/sign-document.dto.j
 import {
   CreateSignerResponseDto,
   InvitationResponseDto,
-  SigningAssignmentResponseDto,
+  PaginatedSigningAssignmentsResponseDto,
+  SigningAssignmentSummaryResponseDto,
   SignerResponseDto,
 } from './dto/signer-response.dto.js';
+import { ListMySigningAssignmentsQueryDto } from './dto/list-my-signing-assignments-query.dto.js';
 import { StartContractSigningDto } from './dto/start-contract-signing.dto.js';
 import { SignersService } from './signers.service.js';
 
@@ -150,9 +153,21 @@ export class SignersController {
 
   @Get('me')
   @ApiOperation({ summary: 'List signer rows assigned to the current account' })
-  @ApiOkResponse({ type: [SigningAssignmentResponseDto] })
-  listMine(@CurrentUser() user: AuthenticatedUser): Promise<SigningAssignmentResponseDto[]> {
-    return this.signersService.listMine(user.id);
+  @ApiOkResponse({ type: PaginatedSigningAssignmentsResponseDto })
+  listMine(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query() query: ListMySigningAssignmentsQueryDto,
+  ): Promise<PaginatedSigningAssignmentsResponseDto> {
+    return this.signersService.listMine(user.id, query);
+  }
+
+  @Get('me/summary')
+  @ApiOperation({ summary: 'Get aggregate signing assignment counts for the current account' })
+  @ApiOkResponse({ type: SigningAssignmentSummaryResponseDto })
+  summarizeMine(
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<SigningAssignmentSummaryResponseDto> {
+    return this.signersService.summarizeMine(user.id);
   }
 
   @Get(':id/document')

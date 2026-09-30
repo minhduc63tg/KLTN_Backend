@@ -43,6 +43,14 @@ describe('AiExtractionService', () => {
     terminationTerms: [],
     governingLaw: 'Pháp luật Việt Nam',
     warnings: [],
+    sourceReferences: [
+      {
+        field: 'contractNumber',
+        page: 1,
+        excerpt: 'Số: HD-001',
+        confidence: 'HIGH',
+      },
+    ],
   };
 
   const contractVersionFindFirst = jest.fn();

@@ -6,7 +6,11 @@ import {
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../common/types/authenticated-user.type.js';
 import { PrismaService } from '../../database/prisma.service.js';
-import type { UserRole } from '../../generated/prisma/enums.js';
+import {
+  InvitationDeliveryStatus,
+  SignerStatus,
+  type UserRole,
+} from '../../generated/prisma/enums.js';
 import type { ListUsersQueryDto } from './dto/list-users-query.dto.js';
 import type { UpdateProfileDto } from './dto/update-profile.dto.js';
 import { PaginatedUsersResponseDto, UserResponseDto } from './dto/user-response.dto.js';
@@ -28,7 +32,7 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly cloudinaryService: CloudinaryService,
-  ) { }
+  ) {}
 
   async findByEmailForAuthentication(email: string) {
     return this.prisma.user.findUnique({
@@ -54,11 +58,7 @@ export class UsersService {
     });
   }
 
-  async saveRegistrationOtp(
-    userId: string,
-    otpHash: string,
-    expiresAt: Date,
-  ): Promise<void> {
+  async saveRegistrationOtp(userId: string, otpHash: string, expiresAt: Date): Promise<void> {
     await this.prisma.user.update({
       where: { id: userId },
       data: {
@@ -118,24 +118,50 @@ export class UsersService {
 
   async verifyRegistrationEmail(
     userId: string,
+    email: string,
     otpHash: string,
     now: Date,
   ): Promise<boolean> {
-    const result = await this.prisma.user.updateMany({
-      where: {
-        id: userId,
-        emailVerifiedAt: null,
-        registrationOtpHash: otpHash,
-        registrationOtpExpiresAt: { gt: now },
-      },
-      data: {
-        emailVerifiedAt: now,
-        registrationOtpHash: null,
-        registrationOtpExpiresAt: null,
-        registrationOtpAttemptCount: 0,
-      },
+    return this.prisma.$transaction(async (transaction) => {
+      const result = await transaction.user.updateMany({
+        where: {
+          id: userId,
+          emailVerifiedAt: null,
+          registrationOtpHash: otpHash,
+          registrationOtpExpiresAt: { gt: now },
+        },
+        data: {
+          emailVerifiedAt: now,
+          registrationOtpHash: null,
+          registrationOtpExpiresAt: null,
+          registrationOtpAttemptCount: 0,
+        },
+      });
+      if (result.count !== 1) return false;
+      await transaction.contractSigner.updateMany({
+        where: {
+          userId: null,
+          email,
+          status: {
+            in: [SignerStatus.PENDING, SignerStatus.OTP_VERIFIED, SignerStatus.EXPIRED],
+          },
+        },
+        data: {
+          userId,
+          status: SignerStatus.PENDING,
+          invitationTokenHash: null,
+          invitationExpiresAt: null,
+          invitationDeliveryStatus: InvitationDeliveryStatus.NOT_REQUIRED,
+          invitationDeliveryError: null,
+          otpHash: null,
+          otpExpiresAt: null,
+          otpVerifiedAt: null,
+          otpAttemptCount: 0,
+          otpLastSentAt: null,
+        },
+      });
+      return true;
     });
-    return result.count === 1;
   }
 
   async deleteUnverifiedAccount(userId: string): Promise<void> {
@@ -266,11 +292,11 @@ export class UsersService {
     const search = query.search?.trim();
     const where = search
       ? {
-        OR: [
-          { email: { contains: search, mode: 'insensitive' as const } },
-          { fullName: { contains: search, mode: 'insensitive' as const } },
-        ],
-      }
+          OR: [
+            { email: { contains: search, mode: 'insensitive' as const } },
+            { fullName: { contains: search, mode: 'insensitive' as const } },
+          ],
+        }
       : {};
     const skip = (query.page - 1) * query.limit;
     const [users, total] = await this.prisma.$transaction([

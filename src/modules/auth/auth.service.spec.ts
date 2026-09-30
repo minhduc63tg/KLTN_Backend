@@ -226,6 +226,7 @@ describe('AuthService', () => {
 
     expect(verifyRegistrationEmail).toHaveBeenCalledWith(
       userRecord.id,
+      'user@example.com',
       'otp-hash',
       expect.any(Date),
     );

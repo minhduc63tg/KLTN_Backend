@@ -176,6 +176,37 @@ describe('AnchoringService', () => {
     );
   });
 
+  it('restores the latest owned anchor operation for a contract version', async () => {
+    anchorItemFindFirst.mockResolvedValueOnce({ batchId }).mockResolvedValueOnce({
+      batch: {
+        ...pendingBatch,
+        items: [
+          { contractVersionId: signingVersionId, appendixId: null, finalArtifactId: null },
+          { contractVersionId: null, appendixId: null, finalArtifactId },
+        ],
+      },
+    });
+
+    const result = await service.getLatestForContractVersion(signingVersionId, ownerId);
+
+    expect(anchorItemFindFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: {
+          contractVersionId: signingVersionId,
+          contractVersion: { contract: { createdBy: ownerId } },
+        },
+        orderBy: { batch: { createdAt: 'desc' } },
+      }),
+    );
+    expect(result).toMatchObject({
+      id: batchId,
+      contractVersionId: signingVersionId,
+      finalArtifactId,
+      status: AnchorStatus.PENDING,
+    });
+  });
+
   it('does not reveal whether a contract owned by another account exists', async () => {
     contractFindFirst.mockResolvedValue(null);
 

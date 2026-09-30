@@ -59,6 +59,7 @@ describe('SignersService', () => {
     contractVersion: { findFirst: contractVersionFindFirst },
     appendix: { findFirst: appendixFindFirst },
     contractSigner: {
+      count: signerCount,
       create: signerCreate,
       findFirst: signerFindFirst,
       findMany: signerFindMany,
@@ -449,6 +450,7 @@ describe('SignersService', () => {
 
     expect(result.developmentOtp).toMatch(/^\d{6}$/);
     expect(storedData.data.otpHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(storedData.data).toEqual(expect.objectContaining({ status: SignerStatus.PENDING }));
     expect(JSON.stringify(storedData)).not.toContain(result.developmentOtp);
   });
 
@@ -512,7 +514,8 @@ describe('SignersService', () => {
       },
     ]);
 
-    const [assignment] = await service.listMine(ownerId);
+    const response = await service.listMine(ownerId);
+    const [assignment] = response.data;
 
     expect(assignment.canSign).toBe(true);
     expect(assignment.document).toEqual(
@@ -525,6 +528,7 @@ describe('SignersService', () => {
         fileHash,
       }),
     );
+    expect(response).toMatchObject({ page: 1, limit: 20, total: 1, totalPages: 1 });
   });
 
   it('streams only the frozen bytes whose hash matches for the assigned account', async () => {

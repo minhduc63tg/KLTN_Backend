@@ -141,6 +141,45 @@ export class AnchoringService {
     });
   }
 
+  async getLatestForContractVersion(
+    contractVersionId: string,
+    ownerId: string,
+  ): Promise<AnchorBatchResponseDto> {
+    const item = await this.prisma.anchorItem.findFirst({
+      where: {
+        contractVersionId,
+        contractVersion: { contract: { createdBy: ownerId } },
+      },
+      orderBy: { batch: { createdAt: 'desc' } },
+      select: { batchId: true },
+    });
+    if (!item) {
+      throw new NotFoundException({
+        message: 'No anchor operation was found for this contract version.',
+        code: 'ANCHOR_NOT_FOUND',
+      });
+    }
+    return this.getOwnedBatch(item.batchId, ownerId);
+  }
+
+  async getLatestForAppendix(appendixId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
+    const item = await this.prisma.anchorItem.findFirst({
+      where: {
+        appendixId,
+        appendix: { contract: { createdBy: ownerId } },
+      },
+      orderBy: { batch: { createdAt: 'desc' } },
+      select: { batchId: true },
+    });
+    if (!item) {
+      throw new NotFoundException({
+        message: 'No anchor operation was found for this appendix.',
+        code: 'ANCHOR_NOT_FOUND',
+      });
+    }
+    return this.getOwnedBatch(item.batchId, ownerId);
+  }
+
   private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
     let blockchainResult: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>;
     try {

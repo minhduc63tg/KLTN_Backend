@@ -98,9 +98,7 @@ export class AuthService {
     const issuedAt = Date.now();
     const otp = this.otpService.generateOtp();
     const expiresAt = new Date(issuedAt + this.otpTtlSeconds * 1000);
-    const resendAvailableAt = new Date(
-      issuedAt + this.otpResendCooldownSeconds * 1000,
-    );
+    const resendAvailableAt = new Date(issuedAt + this.otpResendCooldownSeconds * 1000);
     await this.usersService.saveRegistrationOtp(
       user.id,
       this.otpService.hashOtp(user.email, otp),
@@ -130,12 +128,9 @@ export class AuthService {
     const user = await this.usersService.findRegistrationByEmail(email);
     const issuedAt = Date.now();
     const expiresAt = new Date(issuedAt + this.otpTtlSeconds * 1000);
-    const resendAvailableAt = new Date(
-      issuedAt + this.otpResendCooldownSeconds * 1000,
-    );
+    const resendAvailableAt = new Date(issuedAt + this.otpResendCooldownSeconds * 1000);
     const response = {
-      message:
-        'If an unverified account exists, a verification code has been sent.',
+      message: 'If an unverified account exists, a verification code has been sent.',
       expiresAt,
       resendAvailableAt,
     };
@@ -148,8 +143,7 @@ export class AuthService {
     const otp = this.otpService.generateOtp();
     const otpHash = this.otpService.hashOtp(user.email, otp);
     const latestCooldownExpiry = new Date(
-      issuedAt +
-        (this.otpTtlSeconds - this.otpResendCooldownSeconds) * 1000,
+      issuedAt + (this.otpTtlSeconds - this.otpResendCooldownSeconds) * 1000,
     );
     const saved = await this.usersService.saveRegistrationOtpIfResendAllowed(
       user.id,
@@ -164,10 +158,7 @@ export class AuthService {
           this.otpTtlSeconds * 1000 +
           this.otpResendCooldownSeconds * 1000
         : resendAvailableAt.getTime();
-      const retryAfterSeconds = Math.max(
-        1,
-        Math.ceil((previousAvailableAt - issuedAt) / 1000),
-      );
+      const retryAfterSeconds = Math.max(1, Math.ceil((previousAvailableAt - issuedAt) / 1000));
 
       throw new HttpException(
         {
@@ -180,19 +171,11 @@ export class AuthService {
     }
 
     try {
-      await this.otpService.sendRegistrationOtp(
-        user.email,
-        user.fullName,
-        otp,
-        expiresAt,
-      );
+      await this.otpService.sendRegistrationOtp(user.email, user.fullName, otp, expiresAt);
     } catch (error) {
       await this.usersService.clearRegistrationOtp(user.id, otpHash);
-      const message =
-        error instanceof Error ? error.message : 'Unknown email delivery error.';
-      this.logger.error(
-        `Registration OTP could not be resent to ${user.email}: ${message}`,
-      );
+      const message = error instanceof Error ? error.message : 'Unknown email delivery error.';
+      this.logger.error(`Registration OTP could not be resent to ${user.email}: ${message}`);
       throw error;
     }
 
@@ -207,7 +190,11 @@ export class AuthService {
     }
 
     const now = new Date();
-    if (!user.registrationOtpHash || !user.registrationOtpExpiresAt || user.registrationOtpExpiresAt <= now) {
+    if (
+      !user.registrationOtpHash ||
+      !user.registrationOtpExpiresAt ||
+      user.registrationOtpExpiresAt <= now
+    ) {
       throw new UnauthorizedException({
         message: 'The verification code is missing or expired.',
         code: 'REGISTRATION_OTP_EXPIRED',
@@ -228,6 +215,7 @@ export class AuthService {
 
     const verified = await this.usersService.verifyRegistrationEmail(
       user.id,
+      email,
       user.registrationOtpHash,
       now,
     );

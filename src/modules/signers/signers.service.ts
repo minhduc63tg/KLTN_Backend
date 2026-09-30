@@ -43,11 +43,14 @@ import {
 import {
   CreateSignerResponseDto,
   type InvitationResponseDto,
+  type PaginatedSigningAssignmentsResponseDto,
   SigningAssignmentResponseDto,
+  type SigningAssignmentSummaryResponseDto,
   type SigningDocumentResponseDto,
   SignerResponseDto,
   type SignerRecord,
 } from './dto/signer-response.dto.js';
+import type { ListMySigningAssignmentsQueryDto } from './dto/list-my-signing-assignments-query.dto.js';
 import {
   GUEST_SIGNING_AUDIENCE,
   GUEST_SIGNING_ISSUER,
@@ -256,19 +259,62 @@ export class SignersService {
     return signers.map((signer) => SignerResponseDto.fromRecord(signer));
   }
 
-  async listMine(userId: string): Promise<SigningAssignmentResponseDto[]> {
-    const signers = await this.prisma.contractSigner.findMany({
-      where: { userId },
-      select: signingAssignmentSelect,
-      orderBy: { createdAt: 'desc' },
-    });
-    return signers.map((signer) =>
-      SigningAssignmentResponseDto.fromAssignment(
-        signer,
-        this.toSigningDocument(signer),
-        signer.status === SignerStatus.PENDING && this.isSigningOpen(signer),
-      ),
-    );
+  async listMine(
+    userId: string,
+    query: ListMySigningAssignmentsQueryDto = { page: 1, limit: 20 },
+  ): Promise<PaginatedSigningAssignmentsResponseDto> {
+    const where: Prisma.ContractSignerWhereInput = {
+      userId,
+      ...(query.status ? { status: query.status } : {}),
+    };
+    const [signers, total] = await Promise.all([
+      this.prisma.contractSigner.findMany({
+        where,
+        select: signingAssignmentSelect,
+        orderBy: { createdAt: 'desc' },
+        skip: (query.page - 1) * query.limit,
+        take: query.limit,
+      }),
+      this.prisma.contractSigner.count({ where }),
+    ]);
+    return {
+      data: signers.map((signer) => this.toSigningAssignment(signer)),
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
+    };
+  }
+
+  async summarizeMine(userId: string): Promise<SigningAssignmentSummaryResponseDto> {
+    const [total, signed, pending] = await Promise.all([
+      this.prisma.contractSigner.count({ where: { userId } }),
+      this.prisma.contractSigner.count({
+        where: { userId, status: SignerStatus.SIGNED },
+      }),
+      this.prisma.contractSigner.count({
+        where: {
+          userId,
+          status: SignerStatus.PENDING,
+          OR: [
+            {
+              appendixId: null,
+              contract: {
+                status: {
+                  in: [ContractStatus.PENDING_SIGNATURE, ContractStatus.PARTIALLY_SIGNED],
+                },
+                signingVersionId: { not: null },
+              },
+            },
+            {
+              appendixId: { not: null },
+              appendix: { status: AppendixStatus.PENDING_SIGNATURE },
+            },
+          ],
+        },
+      }),
+    ]);
+    return { total, pending, signed };
   }
 
   async getRegisteredSigningDocument(
@@ -646,6 +692,7 @@ export class SignersService {
     await this.prisma.contractSigner.update({
       where: { id: signer.id },
       data: {
+        status: SignerStatus.PENDING,
         otpHash: this.hashOtp(signer.id, otp),
         otpExpiresAt: expiresAt,
         otpAttemptCount: 0,
@@ -708,8 +755,6 @@ export class SignersService {
         otpVerifiedAt: now,
         otpHash: null,
         otpExpiresAt: null,
-        invitationTokenHash: null,
-        invitationExpiresAt: null,
       },
     });
     if (updated.count !== 1) {
@@ -1286,13 +1331,45 @@ export class SignersService {
         code: 'SIGNING_INVITATION_EXPIRED',
       });
     }
-    if (signer.status !== SignerStatus.PENDING) {
+    if (signer.status !== SignerStatus.PENDING && signer.status !== SignerStatus.OTP_VERIFIED) {
       throw new ConflictException({
         message: 'This signing invitation is no longer pending.',
         code: 'SIGNING_INVITATION_NOT_PENDING',
       });
     }
     this.assertSigningOpen(signer);
+  }
+
+  private toSigningAssignment(signer: SigningAssignmentRecord): SigningAssignmentResponseDto {
+    const document = this.toSigningDocument(signer);
+    const canSign = signer.status === SignerStatus.PENDING && this.isSigningOpen(signer);
+    let assignmentState: SigningAssignmentResponseDto['assignmentState'];
+    let canSignReason: string | null = null;
+    if (signer.status === SignerStatus.SIGNED) {
+      assignmentState = 'SIGNED';
+      canSignReason = 'Bạn đã hoàn tất lượt ký này.';
+    } else if (signer.status === SignerStatus.DECLINED) {
+      assignmentState = 'DECLINED';
+      canSignReason = 'Lượt ký này đã bị từ chối.';
+    } else if (signer.status === SignerStatus.EXPIRED) {
+      assignmentState = 'EXPIRED';
+      canSignReason = 'Lời mời ký đã hết hạn.';
+    } else if (!document) {
+      assignmentState = 'UNAVAILABLE';
+      canSignReason = 'Tài liệu ký chưa sẵn sàng.';
+    } else if (canSign) {
+      assignmentState = 'OPEN';
+    } else {
+      assignmentState = 'CONFIGURED';
+      canSignReason = 'Chủ sở hữu chưa mở tài liệu cho quy trình ký.';
+    }
+    return SigningAssignmentResponseDto.fromAssignment(
+      signer,
+      document,
+      canSign,
+      assignmentState,
+      canSignReason,
+    );
   }
 
   private assertSigningOpen(signer: {

@@ -31,6 +31,8 @@ Security and accuracy rules:
 - Preserve names and identifiers as written. Normalize dates only when an exact date is present.
 - totalValue must preserve the amount as written without its currency name or symbol; put the stated currency in currency.
 - Add a warning for ambiguous, conflicting, incomplete, or unreadable information.
+- Add sourceReferences for material extracted fields. Each reference must name the field, include a short verbatim excerpt, and use the exact one-based PDF page number when it is available.
+- Never invent a page number or excerpt. Use null for an uncertain page and omit unsupported references.
 - Return only the structured response required by the supplied JSON schema.
 `.trim();
 

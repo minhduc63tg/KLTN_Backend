@@ -47,5 +47,7 @@ describe('FinalPdfService', () => {
     const finalPdf = await PDFDocument.load(result);
     expect(finalPdf.getPageCount()).toBe(3);
     expect(finalPdf.getTitle()).toContain('HD-001');
+    expect(result.toString('latin1')).toContain('source-document.pdf');
+    expect(result.toString('latin1')).toContain('signing-evidence.json');
   });
 });

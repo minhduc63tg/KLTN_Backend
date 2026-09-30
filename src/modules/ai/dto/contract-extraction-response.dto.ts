@@ -3,16 +3,19 @@ import {
   ArrayMaxSize,
   IsArray,
   IsDefined,
+  IsIn,
+  IsInt,
   IsString,
   Matches,
   MaxLength,
+  Min,
   MinLength,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 
-export const CONTRACT_EXTRACTION_SCHEMA_VERSION = 'CONTRACT_EXTRACTION_V1' as const;
+export const CONTRACT_EXTRACTION_SCHEMA_VERSION = 'CONTRACT_EXTRACTION_V2' as const;
 export const CONTRACT_EXTRACTION_DISCLAIMER =
   'AI-extracted information is a review aid, not authoritative legal interpretation. Verify it against the source document.';
 
@@ -51,7 +54,8 @@ export const CONTRACT_EXTRACTION_JSON_SCHEMA = {
     currency: nullableStringSchema('Currency code or label exactly supported by the document.', 20),
     totalValue: {
       type: ['string', 'null'],
-      description: 'Total contract value as written, without the currency name or symbol; maximum 100 characters.',
+      description:
+        'Total contract value as written, without the currency name or symbol; maximum 100 characters.',
     },
     paymentTerms: {
       type: 'array',
@@ -85,8 +89,39 @@ export const CONTRACT_EXTRACTION_JSON_SCHEMA = {
     governingLaw: nullableStringSchema('Governing law or jurisdiction explicitly stated.', 500),
     warnings: {
       type: 'array',
-      description: 'Ambiguities, unreadable sections, or information requiring human review; no more than 30 entries.',
+      description:
+        'Ambiguities, unreadable sections, or information requiring human review; no more than 30 entries.',
       items: { type: 'string', description: 'Warning; 1 to 500 characters.' },
+    },
+    sourceReferences: {
+      type: 'array',
+      description:
+        'Short source references that let a reviewer verify extracted fields; no more than 50 entries.',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          field: {
+            type: 'string',
+            description:
+              'Name of the extracted field supported by this reference; 1 to 100 characters.',
+          },
+          page: {
+            type: ['integer', 'null'],
+            description: 'One-based PDF page number when it can be determined exactly.',
+          },
+          excerpt: {
+            type: 'string',
+            description: 'Short verbatim excerpt from the source; 1 to 300 characters.',
+          },
+          confidence: {
+            type: 'string',
+            enum: ['LOW', 'MEDIUM', 'HIGH'],
+            description: 'Confidence that the excerpt supports the named field.',
+          },
+        },
+        required: ['field', 'page', 'excerpt', 'confidence'],
+      },
     },
   },
   required: [
@@ -106,6 +141,7 @@ export const CONTRACT_EXTRACTION_JSON_SCHEMA = {
     'terminationTerms',
     'governingLaw',
     'warnings',
+    'sourceReferences',
   ],
 } as const;
 
@@ -169,6 +205,34 @@ export class ExtractedContractObligationDto {
   @IsString()
   @Matches(DATE_PATTERN)
   dueDate!: string | null;
+}
+
+export class ExtractedContractSourceReferenceDto {
+  @ApiProperty()
+  @IsDefined()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  field!: string;
+
+  @ApiPropertyOptional({ nullable: true, minimum: 1 })
+  @IsDefined()
+  @ValidateIf((_object, value) => value !== null)
+  @IsInt()
+  @Min(1)
+  page!: number | null;
+
+  @ApiProperty()
+  @IsDefined()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(300)
+  excerpt!: string;
+
+  @ApiProperty({ enum: ['LOW', 'MEDIUM', 'HIGH'] })
+  @IsDefined()
+  @IsIn(['LOW', 'MEDIUM', 'HIGH'])
+  confidence!: 'LOW' | 'MEDIUM' | 'HIGH';
 }
 
 export class ContractExtractionDataDto {
@@ -293,6 +357,14 @@ export class ContractExtractionDataDto {
   @MinLength(1, { each: true })
   @MaxLength(500, { each: true })
   warnings!: string[];
+
+  @ApiProperty({ type: [ExtractedContractSourceReferenceDto] })
+  @IsDefined()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @ValidateNested({ each: true })
+  @Type(() => ExtractedContractSourceReferenceDto)
+  sourceReferences!: ExtractedContractSourceReferenceDto[];
 }
 
 export interface StoredContractExtraction {

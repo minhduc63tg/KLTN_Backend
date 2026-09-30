@@ -72,6 +72,26 @@ export class BlockchainController {
     return this.anchoringService.anchorAppendix(dto.appendixId, user.id);
   }
 
+  @Get('anchors/contract-version/:id/latest')
+  @ApiOperation({ summary: 'Get the latest anchor operation for an owned contract version' })
+  @ApiOkResponse({ type: AnchorBatchResponseDto })
+  getLatestContractVersionAnchor(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AnchorBatchResponseDto> {
+    return this.anchoringService.getLatestForContractVersion(id, user.id);
+  }
+
+  @Get('anchors/appendix/:id/latest')
+  @ApiOperation({ summary: 'Get the latest anchor operation for an owned appendix' })
+  @ApiOkResponse({ type: AnchorBatchResponseDto })
+  getLatestAppendixAnchor(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AnchorBatchResponseDto> {
+    return this.anchoringService.getLatestForAppendix(id, user.id);
+  }
+
   @Get('anchors/:id')
   @ApiOperation({
     summary: 'Get reconciliation status for an owned anchor batch',

@@ -78,6 +78,13 @@ export class SignerResponseDto {
   updatedAt!: Date;
 
   static fromRecord(signer: SignerRecord): SignerResponseDto {
+    const status =
+      !signer.userId &&
+      signer.status === SignerStatus.PENDING &&
+      signer.invitationExpiresAt &&
+      signer.invitationExpiresAt <= new Date()
+        ? SignerStatus.EXPIRED
+        : signer.status;
     return Object.assign(new SignerResponseDto(), {
       id: signer.id,
       contractId: signer.contractId,
@@ -86,7 +93,7 @@ export class SignerResponseDto {
       fullName: signer.fullName,
       email: signer.email,
       signerRole: signer.signerRole,
-      status: signer.status,
+      status,
       signatureImageUrl: signer.signatureImageUrl,
       invitationDeliveryStatus: signer.invitationDeliveryStatus,
       invitationDeliveryAttempts: signer.invitationDeliveryAttempts,
@@ -144,16 +151,56 @@ export class SigningAssignmentResponseDto extends SignerResponseDto {
   })
   canSign!: boolean;
 
+  @ApiProperty({
+    enum: ['CONFIGURED', 'OPEN', 'SIGNED', 'DECLINED', 'EXPIRED', 'UNAVAILABLE'],
+  })
+  assignmentState!: 'CONFIGURED' | 'OPEN' | 'SIGNED' | 'DECLINED' | 'EXPIRED' | 'UNAVAILABLE';
+
+  @ApiPropertyOptional({ nullable: true })
+  canSignReason!: string | null;
+
   static fromAssignment(
     signer: SignerRecord,
     document: SigningDocumentResponseDto | null,
     canSign: boolean,
+    assignmentState: SigningAssignmentResponseDto['assignmentState'],
+    canSignReason: string | null,
   ): SigningAssignmentResponseDto {
     return Object.assign(new SigningAssignmentResponseDto(), SignerResponseDto.fromRecord(signer), {
       document,
       canSign,
+      assignmentState,
+      canSignReason,
     });
   }
+}
+
+export class PaginatedSigningAssignmentsResponseDto {
+  @ApiProperty({ type: [SigningAssignmentResponseDto] })
+  data!: SigningAssignmentResponseDto[];
+
+  @ApiProperty()
+  page!: number;
+
+  @ApiProperty()
+  limit!: number;
+
+  @ApiProperty()
+  total!: number;
+
+  @ApiProperty()
+  totalPages!: number;
+}
+
+export class SigningAssignmentSummaryResponseDto {
+  @ApiProperty()
+  total!: number;
+
+  @ApiProperty()
+  pending!: number;
+
+  @ApiProperty()
+  signed!: number;
 }
 
 export class CreateSignerResponseDto {
