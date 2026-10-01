@@ -8,8 +8,12 @@ describe('BlockchainService', () => {
   const merkleRoot = `0x${'b'.repeat(64)}`;
   const blockHash = `0x${'c'.repeat(64)}`;
   const getTransactionReceipt = jest.fn();
+  const getTransaction = jest.fn();
+  const getLogs = jest.fn();
+  const getBlock = jest.fn();
   const getBlockNumber = jest.fn();
   const getNetwork = jest.fn();
+  const getEvent = jest.fn();
   const parseLog = jest.fn();
   const getBatch = jest.fn();
   const anchorBatch = jest.fn();
@@ -19,14 +23,22 @@ describe('BlockchainService', () => {
   beforeAll(() => {
     Object.defineProperties(service, {
       provider: {
-        value: { getTransactionReceipt, getBlockNumber, getNetwork },
+        value: {
+          getTransactionReceipt,
+          getTransaction,
+          getLogs,
+          getBlock,
+          getBlockNumber,
+          getNetwork,
+        },
       },
       wallet: { value: { address: executor } },
       contract: { value: { anchorBatch, getBatch } },
       contractAddress: { value: contractAddress },
-      registryInterface: { value: { parseLog } },
+      registryInterface: { value: { getEvent, parseLog } },
       networkKey: { value: 'polygon-amoy' },
       deploymentId: { value: 'contract-registry-v1' },
+      deploymentBlock: { value: 12 },
       expectedChainId: { value: 80002n },
       requiredConfirmations: { value: 3 },
     });
@@ -35,6 +47,10 @@ describe('BlockchainService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     getNetwork.mockResolvedValue({ chainId: 80002n });
+    getEvent.mockReturnValue({ topicHash: `0x${'d'.repeat(64)}` });
+    getLogs.mockResolvedValue([{ transactionHash: txHash, blockNumber: 100 }]);
+    getTransaction.mockResolvedValue({ nonce: 9 });
+    getBlock.mockResolvedValue({ timestamp: 1_789_142_400 });
     getBlockNumber.mockResolvedValue(102);
     getTransactionReceipt.mockResolvedValue({
       hash: txHash,
@@ -69,6 +85,37 @@ describe('BlockchainService', () => {
         requiredConfirmations: 3,
       }),
     );
+  });
+
+  it('recovers a mined anchor transaction by Merkle root and executor', async () => {
+    await expect(service.findAnchorTransactionByMerkleRoot(merkleRoot)).resolves.toEqual({
+      txHash,
+      walletNonce: 9n,
+      broadcastAt: new Date('2026-09-11T16:00:00.000Z'),
+      networkKey: 'polygon-amoy',
+      chainId: 80002n,
+      contractAddress,
+      deploymentId: 'contract-registry-v1',
+      executorAddress: executor,
+      requiredConfirmations: 3,
+      blockNumber: 100n,
+      blockHash,
+      gasUsed: 12345n,
+      onChainBatchId: 7n,
+    });
+    expect(getLogs).toHaveBeenCalledWith({
+      address: contractAddress,
+      fromBlock: 12,
+      toBlock: 'latest',
+      topics: [`0x${'d'.repeat(64)}`, null, merkleRoot, `0x${'0'.repeat(24)}${executor.slice(2)}`],
+    });
+  });
+
+  it('returns null when no matching anchor event exists', async () => {
+    getLogs.mockResolvedValue([]);
+
+    await expect(service.findAnchorTransactionByMerkleRoot(merkleRoot)).resolves.toBeNull();
+    expect(getTransactionReceipt).not.toHaveBeenCalled();
   });
 
   it('loads the emitted batch ID and verifies it against contract storage', async () => {

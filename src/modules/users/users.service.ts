@@ -299,7 +299,7 @@ export class UsersService {
         }
       : {};
     const skip = (query.page - 1) * query.limit;
-    const [users, total] = await this.prisma.$transaction([
+    const [users, total] = await Promise.all([
       this.prisma.user.findMany({
         where,
         select: publicUserSelect,

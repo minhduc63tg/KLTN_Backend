@@ -10,7 +10,13 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   constructor(configService: ConfigService) {
     const connectionString = configService.getOrThrow<string>('DATABASE_URL');
     const adapter = new PrismaPg({ connectionString });
-    super({ adapter });
+    super({
+      adapter,
+      transactionOptions: {
+        maxWait: configService.get<number>('DATABASE_TRANSACTION_MAX_WAIT_MS', 10_000),
+        timeout: configService.get<number>('DATABASE_TRANSACTION_TIMEOUT_MS', 15_000),
+      },
+    });
   }
 
   async onModuleInit(): Promise<void> {

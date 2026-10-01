@@ -17,10 +17,14 @@ describe('validateEnvironment', () => {
     expect(result.API_PREFIX).toBe('api/v1');
     expect(result.NODE_ENV).toBe('development');
     expect(result.OTP_TTL_SECONDS).toBe(300);
+    expect(result.DATABASE_TRANSACTION_MAX_WAIT_MS).toBe(10_000);
+    expect(result.DATABASE_TRANSACTION_TIMEOUT_MS).toBe(15_000);
     expect(result.OTP_MAX_ATTEMPTS).toBe(5);
     expect(result.OTP_EXPOSE_IN_RESPONSE).toBe(false);
     expect(result.BLOCKCHAIN_REQUIRED_CONFIRMATIONS).toBe(1);
     expect(result.BLOCKCHAIN_RECONCILIATION_INTERVAL_MS).toBe(15_000);
+    expect(result.BLOCKCHAIN_PENDING_TIMEOUT_MS).toBe(300_000);
+    expect(result.BLOCKCHAIN_DEPLOYMENT_BLOCK).toBe(0);
     expect(result.BLOCKCHAIN_RECONCILIATION_ENABLED).toBe(true);
     expect(result.GEMINI_MODEL).toBe('gemini-2.5-flash');
     expect(result.GEMINI_TIMEOUT_MS).toBe(120_000);
@@ -47,6 +51,16 @@ describe('validateEnvironment', () => {
         ...validAuthenticationConfig,
       }),
     ).toThrow('PORT must be an integer between 1 and 65535');
+  });
+
+  it('rejects unsafe database transaction timeout settings', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        DATABASE_TRANSACTION_TIMEOUT_MS: '1000',
+        ...validAuthenticationConfig,
+      }),
+    ).toThrow('DATABASE_TRANSACTION_TIMEOUT_MS must be an integer from 5000 to 120000');
   });
 
   it('rejects weak JWT secrets', () => {

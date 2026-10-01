@@ -116,7 +116,7 @@ export class AppendicesService {
           }
         : {}),
     };
-    const [appendices, total] = await this.prisma.$transaction([
+    const [appendices, total] = await Promise.all([
       this.prisma.appendix.findMany({
         where,
         select: appendixSelect,

@@ -33,7 +33,7 @@ export class OtpService {
     expiresAt: Date,
   ): Promise<void> {
     if (!this.resend || !this.fromAddress) {
-      throw new ServiceUnavailableException('Resend email delivery is not configured.');
+      throw this.deliveryNotConfigured();
     }
 
     const { error } = await this.resend.emails.send({
@@ -79,7 +79,7 @@ export class OtpService {
 
   private async sendEmail(email: string, subject: string, html: string): Promise<void> {
     if (!this.resend || !this.fromAddress) {
-      throw new ServiceUnavailableException('Resend email delivery is not configured.');
+      throw this.deliveryNotConfigured();
     }
     const { error } = await this.resend.emails.send({
       from: this.fromAddress,
@@ -89,6 +89,13 @@ export class OtpService {
     });
     if (error) throw new Error(error.message);
     this.logger.log(`Email sent to ${email}`);
+  }
+
+  private deliveryNotConfigured(): ServiceUnavailableException {
+    return new ServiceUnavailableException({
+      message: 'Resend email delivery is not configured.',
+      code: 'OTP_DELIVERY_NOT_CONFIGURED',
+    });
   }
 
   private formatVietnameseDate(value: Date): string {

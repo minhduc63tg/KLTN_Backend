@@ -17,7 +17,7 @@ import { Type } from 'class-transformer';
 
 export const CONTRACT_EXTRACTION_SCHEMA_VERSION = 'CONTRACT_EXTRACTION_V2' as const;
 export const CONTRACT_EXTRACTION_DISCLAIMER =
-  'AI-extracted information is a review aid, not authoritative legal interpretation. Verify it against the source document.';
+  'Thông tin do AI trích xuất chỉ dùng để hỗ trợ rà soát, không phải diễn giải pháp lý có giá trị quyết định. Hãy đối chiếu với tài liệu gốc.';
 
 const nullableStringSchema = (description: string, maxLength: number) => ({
   type: ['string', 'null'],

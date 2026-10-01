@@ -122,6 +122,16 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   }
 
   const integerSettings = {
+    DATABASE_TRANSACTION_MAX_WAIT_MS: {
+      defaultValue: 10_000,
+      min: 1_000,
+      max: 60_000,
+    },
+    DATABASE_TRANSACTION_TIMEOUT_MS: {
+      defaultValue: 15_000,
+      min: 5_000,
+      max: 120_000,
+    },
     OTP_TTL_SECONDS: { defaultValue: 300, min: 60, max: 900 },
     OTP_RESEND_COOLDOWN_SECONDS: { defaultValue: 60, min: 15, max: 300 },
     OTP_MAX_ATTEMPTS: { defaultValue: 5, min: 3, max: 10 },
@@ -146,6 +156,16 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       defaultValue: 10_000,
       min: 1_000,
       max: 300_000,
+    },
+    BLOCKCHAIN_PENDING_TIMEOUT_MS: {
+      defaultValue: 300_000,
+      min: 30_000,
+      max: 3_600_000,
+    },
+    BLOCKCHAIN_DEPLOYMENT_BLOCK: {
+      defaultValue: 0,
+      min: 0,
+      max: 2_147_483_647,
     },
     GEMINI_TIMEOUT_MS: {
       defaultValue: 120_000,

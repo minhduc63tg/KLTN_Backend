@@ -9,15 +9,18 @@ import { ContractsService } from './contracts.service.js';
 
 describe('ContractsService', () => {
   const contractCreate = jest.fn();
+  const contractCount = jest.fn();
   const contractFindFirst = jest.fn();
+  const contractFindMany = jest.fn();
   const contractFindUniqueOrThrow = jest.fn();
   const contractUpdateMany = jest.fn();
   const contractDeleteMany = jest.fn();
   const versionAggregate = jest.fn();
   const versionCreate = jest.fn();
   const auditLogCreate = jest.fn();
-  const transaction = jest.fn(async (callback: (client: unknown) => Promise<unknown>) =>
-    callback({
+  const transaction = jest.fn(async (operation: unknown) => {
+    if (Array.isArray(operation)) return Promise.all(operation);
+    return (operation as (client: unknown) => Promise<unknown>)({
       contract: {
         create: contractCreate,
         deleteMany: contractDeleteMany,
@@ -29,12 +32,14 @@ describe('ContractsService', () => {
         create: versionCreate,
       },
       auditLog: { create: auditLogCreate },
-    }),
-  );
+    });
+  });
   const prisma = {
     contract: {
+      count: contractCount,
       create: contractCreate,
       findFirst: contractFindFirst,
+      findMany: contractFindMany,
     },
     $transaction: transaction,
   } as unknown as PrismaService;
@@ -104,6 +109,22 @@ describe('ContractsService', () => {
         actorId: ownerId,
       }),
     });
+  });
+
+  it('does not load extraction JSON for the contract list', async () => {
+    const { extractedData: _extractedData, ...listRecord } = draftContract;
+    contractFindMany.mockResolvedValue([listRecord]);
+    contractCount.mockResolvedValue(1);
+
+    const result = await service.list(ownerId, { page: 1, limit: 20 });
+
+    expect(contractFindMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.not.objectContaining({ extractedData: expect.anything() }),
+      }),
+    );
+    expect(result.data[0]?.extractedData).toBeNull();
+    expect(result.total).toBe(1);
   });
 
   it('allocates the next version number inside a serializable transaction', async () => {

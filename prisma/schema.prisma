@@ -372,7 +372,7 @@ model AuditLog {
 model AnchorBatch {
   id                     String            @id @default(uuid()) @db.Uuid
   merkleRoot             String?           @map("merkle_root") @db.VarChar(66)
-  txHash                 String?           @unique @map("tx_hash") @db.VarChar(66)
+  txHash                 String?           @map("tx_hash") @db.VarChar(66)
   strategy               AnchoringStrategy
   status                 AnchorStatus      @default(PENDING)
   itemCount              Int               @default(0) @map("item_count")
@@ -403,6 +403,7 @@ model AnchorBatch {
 
   @@index([strategy])
   @@index([status])
+  @@index([txHash])
   @@index([status, nextCheckAt])
   @@index([processingLockedUntil])
   @@index([chainId, contractAddress])

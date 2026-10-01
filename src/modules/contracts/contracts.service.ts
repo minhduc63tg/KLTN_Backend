@@ -22,7 +22,7 @@ import type { ListContractsQueryDto } from './dto/list-contracts-query.dto.js';
 import type { UpdateContractDto } from './dto/update-contract.dto.js';
 import { canManageAppendicesForContract } from './contract-appendix-policy.js';
 
-const contractSelect = {
+const contractListSelect = {
   id: true,
   code: true,
   title: true,
@@ -32,7 +32,6 @@ const contractSelect = {
   signingVersionId: true,
   effectiveDate: true,
   expiryDate: true,
-  extractedData: true,
   finalizationStatus: true,
   finalizationAttempts: true,
   finalizationError: true,
@@ -40,6 +39,11 @@ const contractSelect = {
   updatedAt: true,
   partner: { select: { id: true, name: true, email: true } },
   _count: { select: { versions: true, appendices: true } },
+} as const;
+
+const contractSelect = {
+  ...contractListSelect,
+  extractedData: true,
 } as const;
 
 const contractVersionSelect = {
@@ -125,10 +129,10 @@ export class ContractsService {
           }
         : {}),
     };
-    const [contracts, total] = await this.prisma.$transaction([
+    const [contracts, total] = await Promise.all([
       this.prisma.contract.findMany({
         where,
-        select: contractSelect,
+        select: contractListSelect,
         orderBy: { createdAt: 'desc' },
         skip: (query.page - 1) * query.limit,
         take: query.limit,

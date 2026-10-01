@@ -13,6 +13,7 @@ import { BlockchainService } from './blockchain.service.js';
 
 const reconciliationBatchSelect = {
   id: true,
+  status: true,
   merkleRoot: true,
   txHash: true,
   chainId: true,
@@ -20,6 +21,7 @@ const reconciliationBatchSelect = {
   executorAddress: true,
   requiredConfirmations: true,
   reconciliationAttempts: true,
+  createdAt: true,
 } as const;
 
 type ReconciliationBatch = Prisma.AnchorBatchGetPayload<{
@@ -36,6 +38,7 @@ export class AnchoringReconciliationService
   private readonly batchSize: number;
   private readonly leaseMs: number;
   private readonly baseDelayMs: number;
+  private readonly pendingTimeoutMs: number;
   private interval: NodeJS.Timeout | null = null;
   private running = false;
 
@@ -50,6 +53,7 @@ export class AnchoringReconciliationService
     this.leaseMs = configService.get<number>('BLOCKCHAIN_RECONCILIATION_LEASE_MS') ?? 60_000;
     this.baseDelayMs =
       configService.get<number>('BLOCKCHAIN_RECONCILIATION_BASE_DELAY_MS') ?? 10_000;
+    this.pendingTimeoutMs = configService.get<number>('BLOCKCHAIN_PENDING_TIMEOUT_MS') ?? 300_000;
   }
 
   onApplicationBootstrap(): void {
@@ -73,18 +77,27 @@ export class AnchoringReconciliationService
     this.running = true;
     try {
       const now = new Date();
+      const pendingCutoff = new Date(now.getTime() - this.pendingTimeoutMs);
       const batches = await this.prisma.anchorBatch.findMany({
         where: {
-          status: AnchorStatus.SUBMITTED,
-          txHash: { not: null },
           AND: [
             { OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] },
             {
               OR: [{ processingLockedUntil: null }, { processingLockedUntil: { lte: now } }],
             },
+            {
+              OR: [
+                {
+                  status: AnchorStatus.PENDING,
+                  txHash: null,
+                  createdAt: { lte: pendingCutoff },
+                },
+                { status: AnchorStatus.SUBMITTED, txHash: { not: null } },
+              ],
+            },
           ],
         },
-        orderBy: [{ nextCheckAt: 'asc' }, { submittedAt: 'asc' }],
+        orderBy: [{ nextCheckAt: 'asc' }, { createdAt: 'asc' }],
         take: this.batchSize,
         select: reconciliationBatchSelect,
       });
@@ -107,7 +120,8 @@ export class AnchoringReconciliationService
     const claim = await this.prisma.anchorBatch.updateMany({
       where: {
         id: batch.id,
-        status: AnchorStatus.SUBMITTED,
+        status: batch.status,
+        ...(batch.status === AnchorStatus.PENDING ? { txHash: null } : { txHash: { not: null } }),
         OR: [{ processingLockedUntil: null }, { processingLockedUntil: { lte: now } }],
       },
       data: {
@@ -117,8 +131,97 @@ export class AnchoringReconciliationService
     });
     if (claim.count !== 1) return false;
 
-    await this.reconcileClaimedBatch(batch, processingToken);
+    if (batch.status === AnchorStatus.PENDING) {
+      await this.recoverClaimedReservation(batch, processingToken);
+    } else {
+      await this.reconcileClaimedBatch(batch, processingToken);
+    }
     return true;
+  }
+
+  private async recoverClaimedReservation(
+    batch: ReconciliationBatch,
+    processingToken: string,
+  ): Promise<void> {
+    if (!batch.merkleRoot) {
+      await this.failPendingReservation(
+        batch.id,
+        processingToken,
+        'ANCHOR_RESERVATION_METADATA_INCOMPLETE',
+        'The pending anchor reservation is missing its Merkle root.',
+      );
+      return;
+    }
+
+    try {
+      const recovered = await this.blockchainService.findAnchorTransactionByMerkleRoot(
+        batch.merkleRoot,
+      );
+      const checkedAt = new Date();
+      if (!recovered) {
+        await this.failPendingReservation(
+          batch.id,
+          processingToken,
+          'ANCHOR_RESERVATION_EXPIRED',
+          'The anchor reservation expired before a transaction hash was saved, and no matching on-chain event was found. The anchor can be retried.',
+        );
+        this.logger.warn(`Expired pending anchor reservation ${batch.id} was released for retry.`);
+        return;
+      }
+
+      await this.prisma.anchorBatch.updateMany({
+        where: {
+          id: batch.id,
+          status: AnchorStatus.PENDING,
+          processingToken,
+        },
+        data: {
+          status: AnchorStatus.SUBMITTED,
+          txHash: recovered.txHash,
+          networkKey: recovered.networkKey,
+          chainId: recovered.chainId,
+          contractAddress: recovered.contractAddress,
+          deploymentId: recovered.deploymentId,
+          executorAddress: recovered.executorAddress,
+          walletNonce: recovered.walletNonce,
+          onChainBatchId: recovered.onChainBatchId,
+          requiredConfirmations: recovered.requiredConfirmations,
+          blockNumber: recovered.blockNumber,
+          blockHash: recovered.blockHash,
+          gasUsed: recovered.gasUsed,
+          broadcastAt: recovered.broadcastAt,
+          submittedAt: recovered.broadcastAt,
+          lastCheckedAt: checkedAt,
+          nextCheckAt: checkedAt,
+          reconciliationAttempts: { increment: 1 },
+          failureCode: null,
+          errorMessage: null,
+          processingToken: null,
+          processingLockedUntil: null,
+        },
+      });
+      this.logger.log(`Recovered transaction metadata for pending anchor batch ${batch.id}.`);
+    } catch (error) {
+      const checkedAt = new Date();
+      await this.prisma.anchorBatch.updateMany({
+        where: {
+          id: batch.id,
+          status: AnchorStatus.PENDING,
+          processingToken,
+        },
+        data: {
+          lastCheckedAt: checkedAt,
+          nextCheckAt: this.nextCheckAt(checkedAt, batch.reconciliationAttempts),
+          reconciliationAttempts: { increment: 1 },
+          processingToken: null,
+          processingLockedUntil: null,
+          errorMessage: this.truncate(this.message(error)),
+        },
+      });
+      this.logger.warn(
+        `Pending anchor batch ${batch.id} recovery will retry: ${this.message(error)}`,
+      );
+    }
   }
 
   private async reconcileClaimedBatch(
@@ -239,6 +342,27 @@ export class AnchoringReconciliationService
   ): Promise<void> {
     await this.prisma.anchorBatch.updateMany({
       where: { id: batchId, status: AnchorStatus.SUBMITTED, processingToken },
+      data: {
+        status: AnchorStatus.FAILED,
+        failureCode,
+        errorMessage,
+        nextCheckAt: null,
+        lastCheckedAt: new Date(),
+        reconciliationAttempts: { increment: 1 },
+        processingToken: null,
+        processingLockedUntil: null,
+      },
+    });
+  }
+
+  private async failPendingReservation(
+    batchId: string,
+    processingToken: string,
+    failureCode: string,
+    errorMessage: string,
+  ): Promise<void> {
+    await this.prisma.anchorBatch.updateMany({
+      where: { id: batchId, status: AnchorStatus.PENDING, processingToken },
       data: {
         status: AnchorStatus.FAILED,
         failureCode,

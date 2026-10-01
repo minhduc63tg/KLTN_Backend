@@ -57,7 +57,7 @@ export class PartnersService {
           }
         : {}),
     };
-    const [partners, total] = await this.prisma.$transaction([
+    const [partners, total] = await Promise.all([
       this.prisma.partner.findMany({
         where,
         select: partnerSelect,

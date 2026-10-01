@@ -157,6 +157,7 @@ npm.cmd test -- --runInBand
 ## Database Connection Convention
 
 - `DATABASE_URL`: pooled Neon URL used by the running API through Prisma's PostgreSQL adapter.
+- `DATABASE_TRANSACTION_MAX_WAIT_MS` / `DATABASE_TRANSACTION_TIMEOUT_MS`: maximum wait and execution time for atomic write transactions; defaults are 10s/15s for remote databases.
 - `DIRECT_URL`: direct Neon URL used by Prisma CLI for migrations.
 - Prefer `sslmode=verify-full` in both URLs so hostname and certificate verification remain explicit across future `pg` releases.
 - Never commit `.env`, credentials, private keys, or provider secrets.

@@ -16,12 +16,14 @@ describe('AnchoringReconciliationService', () => {
   const findMany = jest.fn();
   const updateMany = jest.fn();
   const observeAnchorTransaction = jest.fn();
+  const findAnchorTransactionByMerkleRoot = jest.fn();
   const prisma = {
     anchorBatch: { findMany, updateMany },
   } as unknown as PrismaService;
   const blockchainService = {
     isConfigured: () => true,
     observeAnchorTransaction,
+    findAnchorTransactionByMerkleRoot,
   } as unknown as BlockchainService;
   const config = {
     BLOCKCHAIN_RECONCILIATION_ENABLED: true,
@@ -29,6 +31,7 @@ describe('AnchoringReconciliationService', () => {
     BLOCKCHAIN_RECONCILIATION_BATCH_SIZE: 20,
     BLOCKCHAIN_RECONCILIATION_LEASE_MS: 60_000,
     BLOCKCHAIN_RECONCILIATION_BASE_DELAY_MS: 10_000,
+    BLOCKCHAIN_PENDING_TIMEOUT_MS: 300_000,
   };
   const configService = {
     get: (key: keyof typeof config) => config[key],
@@ -36,6 +39,7 @@ describe('AnchoringReconciliationService', () => {
   const service = new AnchoringReconciliationService(prisma, blockchainService, configService);
   const batch = {
     id: batchId,
+    status: AnchorStatus.SUBMITTED,
     merkleRoot,
     txHash,
     chainId: 80002n,
@@ -43,6 +47,7 @@ describe('AnchoringReconciliationService', () => {
     executorAddress,
     requiredConfirmations: 3,
     reconciliationAttempts: 0,
+    createdAt: new Date('2026-09-15T01:00:00.000Z'),
   };
 
   beforeEach(() => {
@@ -92,6 +97,102 @@ describe('AnchoringReconciliationService', () => {
           confirmedAt: now,
           processingToken: null,
         }),
+      }),
+    );
+  });
+
+  it('recovers transaction metadata for an expired pending reservation found on-chain', async () => {
+    const pendingBatch = {
+      ...batch,
+      status: AnchorStatus.PENDING,
+      txHash: null,
+    };
+    findMany.mockResolvedValue([pendingBatch]);
+    findAnchorTransactionByMerkleRoot.mockResolvedValue({
+      txHash,
+      walletNonce: 9n,
+      broadcastAt: new Date('2026-09-15T01:30:00.000Z'),
+      networkKey: 'polygon-amoy',
+      chainId: 80002n,
+      contractAddress,
+      deploymentId: 'contract-registry-v1',
+      executorAddress,
+      requiredConfirmations: 3,
+      blockNumber: 42n,
+      blockHash,
+      gasUsed: 12345n,
+      onChainBatchId: 7n,
+    });
+
+    await expect(service.reconcileDueBatches()).resolves.toBe(1);
+
+    expect(findAnchorTransactionByMerkleRoot).toHaveBeenCalledWith(merkleRoot);
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: batchId,
+          status: AnchorStatus.PENDING,
+        }),
+        data: expect.objectContaining({
+          status: AnchorStatus.SUBMITTED,
+          txHash,
+          onChainBatchId: 7n,
+          processingToken: null,
+          nextCheckAt: now,
+        }),
+      }),
+    );
+  });
+
+  it('releases an expired pending reservation when no on-chain event exists', async () => {
+    findMany.mockResolvedValue([
+      {
+        ...batch,
+        status: AnchorStatus.PENDING,
+        txHash: null,
+      },
+    ]);
+    findAnchorTransactionByMerkleRoot.mockResolvedValue(null);
+
+    await service.reconcileDueBatches();
+
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: AnchorStatus.FAILED,
+          failureCode: 'ANCHOR_RESERVATION_EXPIRED',
+          nextCheckAt: null,
+          processingToken: null,
+        }),
+      }),
+    );
+  });
+
+  it('keeps a pending reservation retryable when its on-chain lookup fails', async () => {
+    findMany.mockResolvedValue([
+      {
+        ...batch,
+        status: AnchorStatus.PENDING,
+        txHash: null,
+      },
+    ]);
+    findAnchorTransactionByMerkleRoot.mockRejectedValue(new Error('RPC unavailable'));
+
+    await service.reconcileDueBatches();
+
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          nextCheckAt: new Date(now.getTime() + 10_000),
+          processingToken: null,
+          processingLockedUntil: null,
+          errorMessage: 'RPC unavailable',
+        }),
+      }),
+    );
+    expect(updateMany.mock.calls[1]?.[0]).not.toEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: AnchorStatus.FAILED }),
       }),
     );
   });

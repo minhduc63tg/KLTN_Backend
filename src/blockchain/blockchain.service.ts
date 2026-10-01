@@ -33,6 +33,13 @@ export interface BroadcastAnchorResult extends BlockchainDeploymentMetadata {
   broadcastAt: Date;
 }
 
+export interface RecoveredAnchorTransaction extends BroadcastAnchorResult {
+  blockNumber: bigint;
+  blockHash: string;
+  gasUsed: bigint;
+  onChainBatchId: bigint;
+}
+
 export interface AnchorTransactionExpectation {
   chainId: bigint | null;
   contractAddress: string | null;
@@ -61,6 +68,7 @@ export class BlockchainService {
   private readonly registryInterface = new ethers.Interface(REGISTRY_ABI);
   private readonly networkKey: string;
   private readonly deploymentId: string;
+  private readonly deploymentBlock: number;
   private readonly expectedChainId: bigint | null;
   private readonly requiredConfirmations: number;
 
@@ -72,6 +80,7 @@ export class BlockchainService {
     this.networkKey = configService.get<string>('BLOCKCHAIN_NETWORK_KEY') ?? 'local';
     this.deploymentId =
       configService.get<string>('BLOCKCHAIN_DEPLOYMENT_ID') ?? 'contract-registry-v1';
+    this.deploymentBlock = configService.get<number>('BLOCKCHAIN_DEPLOYMENT_BLOCK') ?? 0;
     const configuredChainId = configService.get<string>('BLOCKCHAIN_CHAIN_ID')?.trim();
     this.expectedChainId = configuredChainId ? BigInt(configuredChainId) : null;
     this.requiredConfirmations =
@@ -135,6 +144,56 @@ export class BlockchainService {
       txHash: transaction.hash,
       walletNonce: BigInt(transaction.nonce),
       broadcastAt: new Date(),
+    };
+  }
+
+  async findAnchorTransactionByMerkleRoot(
+    merkleRoot: string,
+  ): Promise<RecoveredAnchorTransaction | null> {
+    this.assertConfigured();
+    if (!BYTES32_PATTERN.test(merkleRoot)) {
+      throw new Error('The Merkle root must be a bytes32 value.');
+    }
+
+    const event = this.registryInterface.getEvent('BatchAnchored');
+    if (!event) throw new Error('The BatchAnchored event is missing from the registry ABI.');
+
+    const logs = await this.provider!.getLogs({
+      address: this.contractAddress!,
+      fromBlock: this.deploymentBlock,
+      toBlock: 'latest',
+      topics: [event.topicHash, null, merkleRoot, ethers.zeroPadValue(this.wallet!.address, 32)],
+    });
+    const log = logs.at(-1);
+    if (!log) return null;
+
+    const [deployment, receipt, transaction, block] = await Promise.all([
+      this.getDeploymentMetadata(),
+      this.provider!.getTransactionReceipt(log.transactionHash),
+      this.provider!.getTransaction(log.transactionHash),
+      this.provider!.getBlock(log.blockNumber),
+    ]);
+    if (!receipt || receipt.status !== 1 || !transaction || !block) {
+      throw new Error('The recovered anchor event has incomplete transaction metadata.');
+    }
+
+    const anchoredBatch = await this.readAnchoredBatch(receipt, this.contractAddress!);
+    if (!anchoredBatch || anchoredBatch.merkleRoot.toLowerCase() !== merkleRoot.toLowerCase()) {
+      throw new Error('The recovered transaction does not contain the expected Merkle root.');
+    }
+    if (anchoredBatch.executor.toLowerCase() !== deployment.executorAddress.toLowerCase()) {
+      throw new Error('The recovered transaction was sent by a different executor.');
+    }
+
+    return {
+      ...deployment,
+      txHash: log.transactionHash,
+      walletNonce: BigInt(transaction.nonce),
+      broadcastAt: new Date(block.timestamp * 1_000),
+      blockNumber: BigInt(receipt.blockNumber),
+      blockHash: receipt.blockHash,
+      gasUsed: receipt.gasUsed,
+      onChainBatchId: anchoredBatch.batchId,
     };
   }
 

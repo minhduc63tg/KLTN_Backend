@@ -17,7 +17,7 @@ export interface ContractRecord {
   signingVersionId: string | null;
   effectiveDate: Date | null;
   expiryDate: Date | null;
-  extractedData: unknown | null;
+  extractedData?: unknown | null;
   finalizationStatus: FinalizationStatus;
   finalizationAttempts: number;
   finalizationError: string | null;
@@ -104,7 +104,7 @@ export class ContractResponseDto {
       signingVersionId: contract.signingVersionId,
       effectiveDate: contract.effectiveDate,
       expiryDate: contract.expiryDate,
-      extractedData: contract.extractedData,
+      extractedData: contract.extractedData ?? null,
       finalizationStatus: contract.finalizationStatus,
       finalizationAttempts: contract.finalizationAttempts,
       finalizationError: contract.finalizationError,

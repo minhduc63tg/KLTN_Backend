@@ -75,7 +75,7 @@ export class AuditLogsService {
       ],
     };
 
-    const [logs, total] = await this.prisma.$transaction([
+    const [logs, total] = await Promise.all([
       this.prisma.auditLog.findMany({
         where,
         select: auditLogSelect,

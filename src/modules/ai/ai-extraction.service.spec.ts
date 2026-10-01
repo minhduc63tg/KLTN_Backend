@@ -3,7 +3,10 @@ import { jest } from '@jest/globals';
 import { ContractStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import { AiExtractionService } from './ai-extraction.service.js';
-import { CONTRACT_EXTRACTION_SCHEMA_VERSION } from './dto/contract-extraction-response.dto.js';
+import {
+  CONTRACT_EXTRACTION_DISCLAIMER,
+  CONTRACT_EXTRACTION_SCHEMA_VERSION,
+} from './dto/contract-extraction-response.dto.js';
 
 describe('AiExtractionService', () => {
   const contractId = 'd28a0c2d-9c32-4f42-a9e9-f783dd1bfe95';
@@ -139,7 +142,7 @@ describe('AiExtractionService', () => {
     });
     expect(result.cached).toBe(false);
     expect(result.data.totalValue).toBe('100000000');
-    expect(result.disclaimer).toContain('not authoritative legal interpretation');
+    expect(result.disclaimer).toBe(CONTRACT_EXTRACTION_DISCLAIMER);
   });
 
   it('returns a valid matching cached extraction without another provider request', async () => {
