@@ -2,6 +2,26 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-19 — Amoy Preparation and Historical Anchor Recovery
+
+- Prepared Polygon Amoy (80002) configuration and guarded Hardhat deployment/readiness scripts; live deployment awaits a dedicated funded testnet wallet. The current backend `.env` is unchanged.
+- Reservations now save network/registry/executor identity before broadcast. Duplicate checks and latest/verification lookups are scoped to the active chain/registry, retaining historical anchors on older networks.
+- Reconciliation excludes other deployments, pages event-log queries, and releases dropped transactions only after timeout and successful receipt/transaction checks. RPC errors remain retryable.
+- Owner-only `POST /blockchain/anchors/:id/release-missing` permits explicit recovery of disappeared confirmed transactions without deleting historical transaction/proof/confirmation metadata or sending a transaction itself.
+- Verification distinguishes missing transactions, wrong networks, reverted transactions, insufficient confirmations and inconsistent evidence. An unavailable on-chain root is nullable, not an alleged hash mismatch; public QR uses the same result metadata.
+- Added regression coverage and a Vietnamese setup/runbook at `../HUONG_DAN_POLYGON_AMOY.md`. No new database migration or signed-document changes are required for this patch.
+- Verification: backend 25 suites / 184 tests; frontend 64 files / 192 tests; smart-contract 5 tests on a simulated chain; typechecks/builds and frontend lint passed. Live Amoy end-to-end verification remains pending wallet/funding/deployment.
+
+## 2026-10-19 — Final PDF Upload Verification and Public QR
+
+- Added owner-only `POST /qr/final-artifact/:id`, requiring a confirmed final-artifact anchor for either a Contract or Appendix.
+- Extended `PublicVerification` with a unique optional final-artifact relation and an exactly-one-target SQL constraint. Migration: `20261019010000_public_final_artifact_verification`; existing source codes remain valid.
+- Public verification resolves the final-PDF hash and proof through `finalArtifactId`; source and final-PDF codes rotate independently.
+- Public final-PDF uploads accept PDFs up to 50 MiB; source codes retain their 20 MiB PDF/PNG/JPEG policy. Authenticated final-PDF verification validates PDF bytes as well.
+- Public responses contain only document metadata and integrity results, without file URLs, signer data, or internal identifiers.
+- Verification: backend typecheck and 25 suites / 165 tests passed, including actual two-leaf Merkle verification of canonical, original-source, and modified PDFs.
+- The frontend now provides final-PDF upload verification and dedicated public QR publication; older roadmap entries describing these as unavailable are superseded by this entry.
+
 ## Architecture Baseline
 
 - NestJS + TypeScript with modular/layered boundaries.

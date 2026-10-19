@@ -38,6 +38,12 @@ export interface AnchorResponseTarget {
 }
 
 export class AnchorBatchResponseDto {
+  @ApiProperty({
+    description:
+      'Whether this historical anchor belongs to the currently configured blockchain deployment.',
+  })
+  isCurrentDeployment?: boolean;
+
   @ApiProperty({ format: 'uuid' })
   id!: string;
 

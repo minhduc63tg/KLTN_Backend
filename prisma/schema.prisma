@@ -316,20 +316,21 @@ model SigningEvidence {
 }
 
 model FinalSignedArtifact {
-  id             String       @id @default(uuid()) @db.Uuid
-  contractId     String?      @unique @map("contract_id") @db.Uuid
-  appendixId     String?      @unique @map("appendix_id") @db.Uuid
-  sourceFileHash String       @map("source_file_hash") @db.VarChar(66)
-  evidenceHash   String       @map("evidence_hash") @db.VarChar(66)
-  fileUrl        String       @map("file_url") @db.VarChar(2048)
-  fileHash       String       @map("file_hash") @db.VarChar(66)
-  filePublicId   String       @map("file_public_id") @db.VarChar(500)
-  formatVersion  String       @default("SIGNED_PDF_V1") @map("format_version") @db.VarChar(50)
-  generatedAt    DateTime     @map("generated_at") @db.Timestamptz(6)
-  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  contract       Contract?    @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  appendix       Appendix?    @relation(fields: [appendixId], references: [id], onDelete: Cascade)
-  anchorItems    AnchorItem[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  contractId         String?             @unique @map("contract_id") @db.Uuid
+  appendixId         String?             @unique @map("appendix_id") @db.Uuid
+  sourceFileHash     String              @map("source_file_hash") @db.VarChar(66)
+  evidenceHash       String              @map("evidence_hash") @db.VarChar(66)
+  fileUrl            String              @map("file_url") @db.VarChar(2048)
+  fileHash           String              @map("file_hash") @db.VarChar(66)
+  filePublicId       String              @map("file_public_id") @db.VarChar(500)
+  formatVersion      String              @default("SIGNED_PDF_V1") @map("format_version") @db.VarChar(50)
+  generatedAt        DateTime            @map("generated_at") @db.Timestamptz(6)
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract           Contract?           @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix           Appendix?           @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  anchorItems        AnchorItem[]
+  publicVerification PublicVerification?
 
   @@index([fileHash])
   @@index([evidenceHash])
@@ -432,16 +433,18 @@ model AnchorItem {
 }
 
 model PublicVerification {
-  id                String           @id @default(uuid()) @db.Uuid
-  codeHash          String           @unique @map("code_hash") @db.VarChar(64)
-  contractVersionId String?          @unique @map("contract_version_id") @db.Uuid
-  appendixId        String?          @unique @map("appendix_id") @db.Uuid
-  createdBy         String           @map("created_by") @db.Uuid
-  createdAt         DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
-  contractVersion   ContractVersion? @relation(fields: [contractVersionId], references: [id], onDelete: Cascade)
-  appendix          Appendix?        @relation(fields: [appendixId], references: [id], onDelete: Cascade)
-  creator           User             @relation("PublicVerificationCreator", fields: [createdBy], references: [id], onDelete: Restrict)
+  id                String               @id @default(uuid()) @db.Uuid
+  codeHash          String               @unique @map("code_hash") @db.VarChar(64)
+  contractVersionId String?              @unique @map("contract_version_id") @db.Uuid
+  appendixId        String?              @unique @map("appendix_id") @db.Uuid
+  finalArtifactId   String?              @unique @map("final_artifact_id") @db.Uuid
+  createdBy         String               @map("created_by") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+  contractVersion   ContractVersion?     @relation(fields: [contractVersionId], references: [id], onDelete: Cascade)
+  appendix          Appendix?            @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  finalArtifact     FinalSignedArtifact? @relation(fields: [finalArtifactId], references: [id], onDelete: Cascade)
+  creator           User                 @relation("PublicVerificationCreator", fields: [createdBy], references: [id], onDelete: Restrict)
 
   @@index([createdBy])
   @@map("public_verifications")

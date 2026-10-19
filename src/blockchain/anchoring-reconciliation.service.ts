@@ -17,6 +17,8 @@ const reconciliationBatchSelect = {
   merkleRoot: true,
   txHash: true,
   chainId: true,
+  networkKey: true,
+  deploymentId: true,
   contractAddress: true,
   executorAddress: true,
   requiredConfirmations: true,
@@ -78,9 +80,21 @@ export class AnchoringReconciliationService
     try {
       const now = new Date();
       const pendingCutoff = new Date(now.getTime() - this.pendingTimeoutMs);
+      const identity = this.blockchainService.getConfiguredIdentity();
       const batches = await this.prisma.anchorBatch.findMany({
         where: {
           AND: [
+            ...(identity.contractAddress
+              ? [
+                  {
+                    contractAddress: {
+                      equals: identity.contractAddress,
+                      mode: 'insensitive' as const,
+                    },
+                    ...(identity.chainId !== null ? { chainId: identity.chainId } : {}),
+                  },
+                ]
+              : []),
             { OR: [{ nextCheckAt: null }, { nextCheckAt: { lte: now } }] },
             {
               OR: [{ processingLockedUntil: null }, { processingLockedUntil: { lte: now } }],
@@ -104,6 +118,8 @@ export class AnchoringReconciliationService
 
       let claimed = 0;
       for (const batch of batches) {
+        // Never recover a local reservation by looking for events on Amoy (or vice versa).
+        if (!this.blockchainService.isCurrentDeployment(batch)) continue;
         if (await this.claimAndReconcile(batch, now)) claimed += 1;
       }
       return claimed;
@@ -247,6 +263,20 @@ export class AnchoringReconciliationService
         requiredConfirmations: batch.requiredConfirmations,
       });
       const checkedAt = new Date();
+      if (
+        observation.state === 'PENDING' &&
+        observation.anchoredBatch === null &&
+        checkedAt.getTime() - batch.createdAt.getTime() >= this.pendingTimeoutMs &&
+        (await this.blockchainService.isTransactionMissing(batch.txHash))
+      ) {
+        await this.failBatch(
+          batch.id,
+          processingToken,
+          'ANCHOR_TRANSACTION_NOT_FOUND',
+          'The transaction is absent from both receipts and the pending transaction pool after the timeout. Historical metadata is preserved; the owner can retry.',
+        );
+        return;
+      }
       const sharedData = {
         observedConfirmations: observation.confirmations,
         blockNumber: observation.blockNumber,

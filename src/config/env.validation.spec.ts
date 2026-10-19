@@ -6,6 +6,20 @@ describe('validateEnvironment', () => {
     JWT_REFRESH_SECRET: 'refresh-secret-with-at-least-32-characters',
   };
 
+  it('requires the correct chain ID for Polygon Amoy', () => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        ...validAuthenticationConfig,
+        BLOCKCHAIN_RPC_URL: 'https://rpc-amoy.polygon.technology/',
+        BLOCKCHAIN_PRIVATE_KEY: `0x${'a'.repeat(64)}`,
+        CONTRACT_ADDRESS: `0x${'b'.repeat(40)}`,
+        BLOCKCHAIN_NETWORK_KEY: 'polygon-amoy',
+        BLOCKCHAIN_CHAIN_ID: '31337',
+      }),
+    ).toThrow('Polygon Amoy requires BLOCKCHAIN_CHAIN_ID=80002');
+  });
+
   it('applies safe defaults and parses the port', () => {
     const result = validateEnvironment({
       DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',

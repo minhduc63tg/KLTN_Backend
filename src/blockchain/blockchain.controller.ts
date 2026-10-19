@@ -104,6 +104,20 @@ export class BlockchainController {
     return this.anchoringService.getOwnedBatch(id, user.id);
   }
 
+  @Post('anchors/:id/release-missing')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Owner-approved recovery of a confirmed anchor whose transaction disappeared; preserves historical evidence and sends no transaction',
+  })
+  @ApiOkResponse({ type: AnchorBatchResponseDto })
+  releaseMissingAnchor(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<AnchorBatchResponseDto> {
+    return this.anchoringService.releaseMissingAnchor(id, user.id);
+  }
+
   @Get('verify/contract-version/:id')
   @ApiOperation({
     summary: 'Verify an owned frozen contract version against the blockchain',

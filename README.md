@@ -24,6 +24,12 @@ npm.cmd run start:dev
 
 The API is exposed at `http://localhost:3000/api/v1`; Swagger is available at `http://localhost:3000/api/v1/docs`.
 
+## Polygon Amoy Setup
+
+See [the Amoy setup and recovery guide](../HUONG_DAN_POLYGON_AMOY.md). Deploy the registry from `KLTN-Blockchain` first, then merge its printed chain/registry/deployment metadata into the existing backend `.env` along with the dedicated testnet wallet key. Do not replace database/authentication configuration or reuse public Hardhat keys. Amoy is Chain ID `80002` and uses test POL for gas.
+
+Historical local anchors remain in the database and do not block anchoring the same signed source/final PDF on a different chain/registry. New transactions establish a new anchoring time; they cannot restore lost local-chain timestamps. Recovery of missing evidence is explicit and owner-only, not triggered by a verification GET. See the guide for `release-missing`, verification reason codes and RPC log-range limits. The code is prepared; live deployment is still required.
+
 ## Authentication and First Administrator
 
 Public authentication endpoints are available under `/api/v1/auth`. Refresh tokens are rotated and only their SHA-256 hashes are stored in `user_sessions`; passwords use Argon2id.
@@ -90,7 +96,32 @@ GET  /api/v1/blockchain/verify/final-artifact/:id
 POST /api/v1/blockchain/verify/final-artifact/:id/file
 ```
 
-The POST verification route accepts the candidate file as multipart field `file`. Stored raw
+The POST verification route accepts a PDF up to 50 MiB as multipart field `file`.
+The web final-artifact card provides separate actions for stored-hash verification and
+uploading the PDF held by the user. These actions report independent checks; verifying a
+stored hash alone does not verify a downloaded copy.
+
+Owners can publish a separate public QR/link for an anchored final PDF:
+
+```text
+POST /api/v1/qr/final-artifact/:id
+GET  /api/v1/public/verification/:code
+POST /api/v1/public/verification/:code/file
+```
+
+Final-PDF codes return `targetType: FINAL_ARTIFACT` and verify the final-artifact leaf,
+not the source-document leaf. They support 50 MiB PDFs; existing source-document codes
+still support PDF/PNG/JPEG up to 20 MiB. Publishing requires an owner and a confirmed
+anchor for the final artifact. Rotating a final-PDF code only invalidates its previous
+final-PDF code, not the source-document code. Public responses expose document metadata
+and integrity checks, never the artifact URL, internal IDs, or signer evidence.
+
+Apply migration `20261019010000_public_final_artifact_verification` with
+`npm run prisma:migrate:deploy` and regenerate the client with `npm run prisma:generate`
+before starting this version. The additive migration preserves existing public codes.
+The QR is shared separately from the already-hashed PDF; it does not modify its bytes.
+
+Stored raw
 documents and final artifacts currently use Cloudinary public secure URLs; replace this with
 authorized/signed delivery before production.
 

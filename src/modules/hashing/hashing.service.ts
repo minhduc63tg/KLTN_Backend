@@ -29,4 +29,13 @@ export class HashingService {
     }
     return null;
   }
+
+  assertFinalPdf(buffer: Buffer): void {
+    if (this.detectDocumentType(buffer) !== 'PDF') {
+      throw new UnsupportedMediaTypeException({
+        message: 'Only PDF file contents are supported for a final signed artifact.',
+        code: 'FINAL_ARTIFACT_FILE_TYPE_UNSUPPORTED',
+      });
+    }
+  }
 }

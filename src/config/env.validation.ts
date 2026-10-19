@@ -79,6 +79,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     );
   }
   const hasBlockchain = blockchainConfigured.every(Boolean);
+  if (
+    hasBlockchain &&
+    config.BLOCKCHAIN_NETWORK_KEY === 'polygon-amoy' &&
+    String(config.BLOCKCHAIN_CHAIN_ID).trim() !== '80002'
+  ) {
+    throw new Error('Polygon Amoy requires BLOCKCHAIN_CHAIN_ID=80002.');
+  }
   if (hasBlockchain) {
     const rpcUrl = String(config.BLOCKCHAIN_RPC_URL).trim();
     try {
@@ -167,6 +174,11 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       min: 0,
       max: 2_147_483_647,
     },
+    BLOCKCHAIN_LOG_BLOCK_RANGE: {
+      defaultValue: 1_000,
+      min: 1,
+      max: 10_000,
+    },
     GEMINI_TIMEOUT_MS: {
       defaultValue: 120_000,
       min: 10_000,
@@ -208,7 +220,8 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     NODE_ENV: config.NODE_ENV ?? 'development',
     PORT: port,
     API_PREFIX: config.API_PREFIX ?? 'api/v1',
-    CORS_ORIGINS: config.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:5173',
+    CORS_ORIGINS:
+      config.CORS_ORIGINS ?? 'http://localhost:3000,http://localhost:5173,http://localhost:8081',
     JWT_ACCESS_EXPIRES_IN: config.JWT_ACCESS_EXPIRES_IN ?? '15m',
     JWT_REFRESH_EXPIRES_IN: config.JWT_REFRESH_EXPIRES_IN ?? '30d',
     GUEST_SIGNING_TOKEN_EXPIRES_IN: config.GUEST_SIGNING_TOKEN_EXPIRES_IN ?? '10m',

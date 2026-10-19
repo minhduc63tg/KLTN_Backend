@@ -17,6 +17,8 @@ describe('AnchoringReconciliationService', () => {
   const updateMany = jest.fn();
   const observeAnchorTransaction = jest.fn();
   const findAnchorTransactionByMerkleRoot = jest.fn();
+  const isCurrentDeployment = jest.fn();
+  const isTransactionMissing = jest.fn();
   const prisma = {
     anchorBatch: { findMany, updateMany },
   } as unknown as PrismaService;
@@ -24,6 +26,9 @@ describe('AnchoringReconciliationService', () => {
     isConfigured: () => true,
     observeAnchorTransaction,
     findAnchorTransactionByMerkleRoot,
+    getConfiguredIdentity: () => ({ chainId: 80002n, contractAddress }),
+    isCurrentDeployment,
+    isTransactionMissing,
   } as unknown as BlockchainService;
   const config = {
     BLOCKCHAIN_RECONCILIATION_ENABLED: true,
@@ -52,12 +57,57 @@ describe('AnchoringReconciliationService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    isCurrentDeployment.mockReturnValue(true);
+    isTransactionMissing.mockResolvedValue(false);
     jest.useFakeTimers().setSystemTime(now);
     findMany.mockResolvedValue([batch]);
     updateMany.mockResolvedValue({ count: 1 });
   });
 
   afterEach(() => jest.useRealTimers());
+
+  it('does not reconcile or mutate a batch from another deployment', async () => {
+    isCurrentDeployment.mockReturnValue(false);
+    await expect(service.reconcileDueBatches()).resolves.toBe(0);
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(observeAnchorTransaction).not.toHaveBeenCalled();
+  });
+
+  it('releases a dropped transaction after timeout but preserves the original tx hash', async () => {
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'PENDING',
+      confirmations: 0,
+      anchoredBatch: null,
+    });
+    isTransactionMissing.mockResolvedValue(true);
+    await service.reconcileDueBatches();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: AnchorStatus.FAILED,
+          failureCode: 'ANCHOR_TRANSACTION_NOT_FOUND',
+        }),
+      }),
+    );
+    expect((updateMany.mock.calls.at(-1)?.[0] as { data: unknown }).data).not.toHaveProperty(
+      'txHash',
+    );
+  });
+
+  it('does not fail a recently submitted transaction before the timeout', async () => {
+    findMany.mockResolvedValue([{ ...batch, createdAt: new Date(now.getTime() - 1_000) }]);
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'PENDING',
+      confirmations: 0,
+      anchoredBatch: null,
+    });
+    isTransactionMissing.mockResolvedValue(true);
+    await service.reconcileDueBatches();
+    expect(isTransactionMissing).not.toHaveBeenCalled();
+    expect((updateMany.mock.calls.at(-1)?.[0] as { data: unknown }).data).not.toHaveProperty(
+      'status',
+    );
+  });
 
   it('claims a submitted batch and persists confirmed receipt/event metadata', async () => {
     observeAnchorTransaction.mockResolvedValue({

@@ -1,8 +1,8 @@
 import { ApiProperty } from '@nestjs/swagger';
 
 export class IssuePublicVerificationResponseDto {
-  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX'] })
-  targetType!: 'CONTRACT_VERSION' | 'APPENDIX';
+  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX', 'FINAL_ARTIFACT'] })
+  targetType!: 'CONTRACT_VERSION' | 'APPENDIX' | 'FINAL_ARTIFACT';
 
   @ApiProperty({
     description: 'Opaque code returned only when it is issued or rotated',

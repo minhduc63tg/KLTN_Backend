@@ -30,6 +30,19 @@ describe('AnchoringService', () => {
   const anchorBatchUpdate = jest.fn();
   const transaction = jest.fn();
   const broadcastAnchorBatch = jest.fn();
+  const getDeploymentMetadata = jest.fn();
+  const isCurrentDeployment = jest.fn();
+  const getAnchoredBatch = jest.fn();
+  const isTransactionMissing = jest.fn();
+  const anchorBatchUpdateMany = jest.fn();
+  const deployment = {
+    chainId: 80002n,
+    networkKey: 'polygon-amoy',
+    contractAddress: '0x0000000000000000000000000000000000000010',
+    deploymentId: 'contract-registry-v1',
+    executorAddress: '0x0000000000000000000000000000000000000001',
+    requiredConfirmations: 3,
+  };
 
   const merkleResult = new MerkleService().buildMerkleRoot([fileHash, finalFileHash]);
   const pendingBatch = {
@@ -63,17 +76,27 @@ describe('AnchoringService', () => {
   };
 
   const prisma = {
-    anchorBatch: { update: anchorBatchUpdate },
+    anchorBatch: { update: anchorBatchUpdate, updateMany: anchorBatchUpdateMany },
     anchorItem: { findFirst: anchorItemFindFirst },
     $transaction: transaction,
   } as unknown as PrismaService;
   const blockchainService = {
     broadcastAnchorBatch,
+    getDeploymentMetadata,
+    getConfiguredIdentity: () => ({ chainId: null, contractAddress: null }),
+    isCurrentDeployment,
+    getAnchoredBatch,
+    isTransactionMissing,
   } as unknown as BlockchainService;
   const service = new AnchoringService(prisma, new MerkleService(), blockchainService);
 
   beforeEach(() => {
     jest.clearAllMocks();
+    getDeploymentMetadata.mockResolvedValue(deployment);
+    isCurrentDeployment.mockReturnValue(true);
+    getAnchoredBatch.mockResolvedValue(null);
+    isTransactionMissing.mockResolvedValue(true);
+    anchorBatchUpdateMany.mockResolvedValue({ count: 1 });
     contractFindFirst.mockResolvedValue({
       id: contractId,
       status: ContractStatus.SIGNED,
@@ -112,6 +135,93 @@ describe('AnchoringService', () => {
     }));
   });
 
+  function ownedConfirmedBatch() {
+    return {
+      batch: {
+        ...pendingBatch,
+        ...deployment,
+        txHash,
+        status: AnchorStatus.CONFIRMED,
+        items: [
+          { contractVersionId: signingVersionId, appendixId: null, finalArtifactId: null },
+          { contractVersionId: null, appendixId: null, finalArtifactId },
+        ],
+      },
+    };
+  }
+
+  it('scopes duplicate protection to the current network and saves identity before broadcasting', async () => {
+    await service.anchorContract(contractId, ownerId);
+    expect(anchorItemFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          batch: {
+            status: { in: [AnchorStatus.PENDING, AnchorStatus.SUBMITTED, AnchorStatus.CONFIRMED] },
+            OR: [
+              { chainId: null },
+              {
+                chainId: 80002n,
+                contractAddress: { equals: deployment.contractAddress, mode: 'insensitive' },
+              },
+            ],
+          },
+        }),
+      }),
+    );
+    expect(anchorBatchCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining(deployment) }),
+    );
+  });
+
+  it('releases lost evidence only after checking both receipt and transaction, preserving history', async () => {
+    anchorItemFindFirst.mockResolvedValue(ownedConfirmedBatch());
+    await service.releaseMissingAnchor(batchId, ownerId);
+    expect(isTransactionMissing).toHaveBeenCalledWith(txHash);
+    const update = anchorBatchUpdateMany.mock.calls[0][0] as { data: Record<string, unknown> };
+    expect(update.data).toMatchObject({
+      status: AnchorStatus.FAILED,
+      failureCode: 'ANCHOR_EVIDENCE_MISSING',
+    });
+    expect(update.data).not.toHaveProperty('txHash');
+    expect(update.data).not.toHaveProperty('confirmedAt');
+    expect(broadcastAnchorBatch).not.toHaveBeenCalled();
+  });
+
+  it('does not release evidence still present on-chain or in the transaction pool', async () => {
+    anchorItemFindFirst.mockResolvedValue(ownedConfirmedBatch());
+    isTransactionMissing.mockResolvedValue(false);
+    await expect(service.releaseMissingAnchor(batchId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ANCHOR_EVIDENCE_STILL_PRESENT' }),
+    });
+    expect(anchorBatchUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not change anchor state on an RPC outage during recovery', async () => {
+    anchorItemFindFirst.mockResolvedValue(ownedConfirmedBatch());
+    getAnchoredBatch.mockRejectedValue(new Error('RPC unavailable'));
+    await expect(service.releaseMissingAnchor(batchId, ownerId)).rejects.toBeInstanceOf(
+      ServiceUnavailableException,
+    );
+    expect(anchorBatchUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('never releases historical evidence through an RPC on a different deployment', async () => {
+    anchorItemFindFirst.mockResolvedValue(ownedConfirmedBatch());
+    isCurrentDeployment.mockReturnValue(false);
+    await expect(service.releaseMissingAnchor(batchId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ANCHOR_RECOVERY_NOT_ALLOWED' }),
+    });
+    expect(getAnchoredBatch).not.toHaveBeenCalled();
+    expect(anchorBatchUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not reveal another owner anchor or release it', async () => {
+    await expect(service.releaseMissingAnchor(batchId, ownerId)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+    expect(anchorBatchUpdateMany).not.toHaveBeenCalled();
+  });
+
   it('anchors the frozen source and canonical final artifact in one batch', async () => {
     const result = await service.anchorContract(contractId, ownerId);
 
@@ -121,6 +231,7 @@ describe('AnchoringService', () => {
     });
     expect(anchorBatchCreate).toHaveBeenCalledWith({
       data: {
+        ...deployment,
         strategy: AnchoringStrategy.INDIVIDUAL,
         status: AnchorStatus.PENDING,
         itemCount: 2,
@@ -338,6 +449,7 @@ describe('AnchoringService', () => {
     expect(anchorBatchCreate).toHaveBeenCalledWith({
       data: {
         strategy: AnchoringStrategy.INDIVIDUAL,
+        ...deployment,
         status: AnchorStatus.PENDING,
         itemCount: 2,
         merkleRoot: merkleResult.merkleRoot,

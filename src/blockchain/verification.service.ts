@@ -11,6 +11,11 @@ import { AppendixVerificationResponseDto } from './dto/appendix-verification-res
 import { ContractVersionVerificationResponseDto } from './dto/contract-version-verification-response.dto.js';
 import { FinalArtifactVerificationResponseDto } from './dto/final-artifact-verification-response.dto.js';
 import { BlockchainService } from './blockchain.service.js';
+import { BlockchainEvidenceError } from './blockchain-evidence.error.js';
+import type {
+  BlockchainVerificationMetadataDto,
+  BlockchainVerificationStatus,
+} from './dto/blockchain-verification-metadata.dto.js';
 import { MerkleService } from './merkle.service.js';
 import type { MerkleProofStep } from './types/merkle-proof.type.js';
 
@@ -24,10 +29,10 @@ export interface AnchorIntegrityChecks {
   fileHashMatchesAnchor: boolean;
   merkleProofValid: boolean;
   transactionConfirmed: boolean;
-  onChainRootMatches: boolean;
+  onChainRootMatches: boolean | null;
 }
 
-export interface AnchorIntegrityResult {
+export interface AnchorIntegrityResult extends BlockchainVerificationMetadataDto {
   verified: boolean;
   anchorBatchId: string;
   fileHash: string;
@@ -93,7 +98,8 @@ export class VerificationService {
     ownerId: string,
     fileBuffer: Buffer,
   ): Promise<FinalArtifactVerificationResponseDto> {
-    const uploadedFileHash = this.hashDocument(fileBuffer);
+    this.hashingService.assertFinalPdf(fileBuffer);
+    const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
     return this.verifyFinalArtifactHash(finalArtifactId, ownerId, uploadedFileHash);
   }
 
@@ -126,6 +132,10 @@ export class VerificationService {
 
     return {
       verified: result.verified,
+      blockchainStatus: result.blockchainStatus,
+      chainId: result.chainId,
+      configuredChainId: result.configuredChainId,
+      contractAddress: result.contractAddress,
       contractId: version.contractId,
       contractVersionId: version.id,
       anchorBatchId: result.anchorBatchId,
@@ -172,6 +182,10 @@ export class VerificationService {
 
     return {
       verified: result.verified,
+      blockchainStatus: result.blockchainStatus,
+      chainId: result.chainId,
+      configuredChainId: result.configuredChainId,
+      contractAddress: result.contractAddress,
       contractId: appendix.contractId,
       appendixId: appendix.id,
       anchorBatchId: result.anchorBatchId,
@@ -227,6 +241,10 @@ export class VerificationService {
 
     return {
       verified: result.verified,
+      blockchainStatus: result.blockchainStatus,
+      chainId: result.chainId,
+      configuredChainId: result.configuredChainId,
+      contractAddress: result.contractAddress,
       finalArtifactId: artifact.id,
       targetType,
       documentId,
@@ -255,26 +273,47 @@ export class VerificationService {
     missingAnchorMessage: string,
     missingAnchorCode: string,
   ): Promise<AnchorIntegrityResult> {
-    const anchorItem = await this.prisma.anchorItem.findFirst({
-      where: {
-        ...targetWhere,
-        batch: { status: AnchorStatus.CONFIRMED },
-      },
-      select: {
-        leafHash: true,
-        merkleProof: true,
-        batch: {
-          select: {
-            id: true,
-            merkleRoot: true,
-            txHash: true,
-            chainId: true,
-            contractAddress: true,
-          },
+    const identity = this.blockchainService.getConfiguredIdentity();
+    const select = {
+      leafHash: true,
+      merkleProof: true,
+      batch: {
+        select: {
+          id: true,
+          merkleRoot: true,
+          txHash: true,
+          chainId: true,
+          contractAddress: true,
+          deploymentId: true,
+          networkKey: true,
+          requiredConfirmations: true,
         },
       },
+    } as const;
+    // Prefer evidence on the current network. A historical local anchor is only a fallback.
+    let anchorItem = await this.prisma.anchorItem.findFirst({
+      where: {
+        ...targetWhere,
+        batch: {
+          status: AnchorStatus.CONFIRMED,
+          ...(identity.chainId !== null ? { chainId: identity.chainId } : {}),
+          ...(identity.contractAddress
+            ? {
+                contractAddress: { equals: identity.contractAddress, mode: 'insensitive' as const },
+              }
+            : {}),
+        },
+      },
+      select,
       orderBy: { batch: { confirmedAt: 'desc' } },
     });
+    if (!anchorItem && (identity.chainId !== null || identity.contractAddress)) {
+      anchorItem = await this.prisma.anchorItem.findFirst({
+        where: { ...targetWhere, batch: { status: AnchorStatus.CONFIRMED } },
+        select,
+        orderBy: { batch: { confirmedAt: 'desc' } },
+      });
+    }
     if (!anchorItem) {
       throw new NotFoundException({
         message: missingAnchorMessage,
@@ -298,23 +337,39 @@ export class VerificationService {
       proof !== null &&
       this.merkleService.verifyProof(hashToVerify, proof, anchorItem.batch.merkleRoot);
 
-    let onChainBatch;
+    let onChainBatch: Awaited<ReturnType<BlockchainService['getAnchoredBatch']>> = null;
+    let blockchainStatus: BlockchainVerificationStatus = 'TRANSACTION_NOT_FOUND';
     try {
-      onChainBatch = await this.blockchainService.getAnchoredBatch(anchorItem.batch.txHash, {
-        chainId: anchorItem.batch.chainId,
-        contractAddress: anchorItem.batch.contractAddress,
-      });
-    } catch {
-      throw new ServiceUnavailableException({
-        message: 'Blockchain verification is temporarily unavailable.',
-        code: 'BLOCKCHAIN_VERIFICATION_UNAVAILABLE',
-      });
+      if (
+        identity.chainId !== null &&
+        anchorItem.batch.chainId !== null &&
+        identity.chainId !== anchorItem.batch.chainId
+      ) {
+        blockchainStatus = 'NETWORK_MISMATCH';
+      } else {
+        onChainBatch = await this.blockchainService.getAnchoredBatch(anchorItem.batch.txHash, {
+          chainId: anchorItem.batch.chainId,
+          contractAddress: anchorItem.batch.contractAddress,
+          requiredConfirmations: anchorItem.batch.requiredConfirmations,
+        });
+      }
+    } catch (error) {
+      if (error instanceof BlockchainEvidenceError) {
+        blockchainStatus = error.code;
+      } else {
+        throw new ServiceUnavailableException({
+          message: 'Blockchain verification is temporarily unavailable.',
+          code: 'BLOCKCHAIN_VERIFICATION_UNAVAILABLE',
+        });
+      }
     }
 
     const transactionConfirmed = onChainBatch !== null;
     const onChainRootMatches =
-      onChainBatch !== null &&
-      this.hashesEqual(onChainBatch.merkleRoot, anchorItem.batch.merkleRoot);
+      onChainBatch === null
+        ? null
+        : this.hashesEqual(onChainBatch.merkleRoot, anchorItem.batch.merkleRoot);
+    if (onChainBatch) blockchainStatus = onChainRootMatches ? 'VERIFIED' : 'EVIDENCE_MISMATCH';
     const checks = {
       uploadedFileMatchesStoredHash,
       fileHashMatchesAnchor,
@@ -324,7 +379,13 @@ export class VerificationService {
     };
 
     return {
-      verified: Object.values(checks).every((check) => check === null || check === true),
+      verified:
+        blockchainStatus === 'VERIFIED' &&
+        Object.values(checks).every((check) => check === null || check === true),
+      blockchainStatus,
+      chainId: anchorItem.batch.chainId?.toString() ?? null,
+      configuredChainId: identity.chainId?.toString() ?? null,
+      contractAddress: anchorItem.batch.contractAddress,
       anchorBatchId: anchorItem.batch.id,
       fileHash: storedFileHash,
       uploadedFileHash,

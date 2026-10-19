@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { BlockchainVerificationMetadataDto } from './blockchain-verification-metadata.dto.js';
 
 export class AppendixVerificationChecksDto {
   @ApiProperty({ nullable: true })
@@ -13,11 +14,11 @@ export class AppendixVerificationChecksDto {
   @ApiProperty()
   transactionConfirmed!: boolean;
 
-  @ApiProperty()
-  onChainRootMatches!: boolean;
+  @ApiProperty({ nullable: true })
+  onChainRootMatches!: boolean | null;
 }
 
-export class AppendixVerificationResponseDto {
+export class AppendixVerificationResponseDto extends BlockchainVerificationMetadataDto {
   @ApiProperty()
   verified!: boolean;
 

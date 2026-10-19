@@ -16,7 +16,7 @@ import {
   AnchorBatchResponseDto,
   type AnchorResponseTarget,
 } from './dto/anchor-batch-response.dto.js';
-import { BlockchainService } from './blockchain.service.js';
+import { BlockchainService, type BlockchainDeploymentMetadata } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
 
 const ACTIVE_ANCHOR_STATUSES: AnchorStatus[] = [
@@ -83,12 +83,14 @@ export class AnchoringService {
   ) {}
 
   async anchorContract(contractId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
-    const reservation = await this.reserveFrozenSigningVersion(contractId, ownerId);
+    const deployment = await this.blockchainService.getDeploymentMetadata();
+    const reservation = await this.reserveFrozenSigningVersion(contractId, ownerId, deployment);
     return this.submitReservation(reservation);
   }
 
   async anchorAppendix(appendixId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
-    const reservation = await this.reserveSignedAppendix(appendixId, ownerId);
+    const deployment = await this.blockchainService.getDeploymentMetadata();
+    const reservation = await this.reserveSignedAppendix(appendixId, ownerId, deployment);
     return this.submitReservation(reservation);
   }
 
@@ -134,24 +136,67 @@ export class AnchoringService {
         code: 'ANCHOR_BATCH_TARGET_INCOMPLETE',
       });
     }
-    return AnchorBatchResponseDto.fromRecord(ownedItem.batch, {
+    const response = AnchorBatchResponseDto.fromRecord(ownedItem.batch, {
       contractVersionId: sourceItem.contractVersionId,
       appendixId: sourceItem.appendixId,
       finalArtifactId: finalItem?.finalArtifactId ?? null,
     });
+    response.isCurrentDeployment = this.blockchainService.isCurrentDeployment(ownedItem.batch);
+    return response;
+  }
+
+  async releaseMissingAnchor(batchId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
+    const batch = await this.getOwnedBatch(batchId, ownerId);
+    if (batch.status !== AnchorStatus.CONFIRMED || !batch.txHash || !batch.isCurrentDeployment) {
+      throw new ConflictException({
+        message: 'Only a confirmed anchor on the current deployment can be checked for recovery.',
+        code: 'ANCHOR_RECOVERY_NOT_ALLOWED',
+      });
+    }
+    try {
+      const existing = await this.blockchainService.getAnchoredBatch(batch.txHash, {
+        chainId: batch.chainId ? BigInt(batch.chainId) : null,
+        contractAddress: batch.contractAddress,
+      });
+      if (existing || !(await this.blockchainService.isTransactionMissing(batch.txHash))) {
+        throw new ConflictException({
+          message: 'The transaction still exists. Do not anchor it again.',
+          code: 'ANCHOR_EVIDENCE_STILL_PRESENT',
+        });
+      }
+    } catch (error) {
+      if (error instanceof ConflictException) throw error;
+      throw new ServiceUnavailableException({
+        message: 'Recovery requires a successful RPC check; no anchor state was changed.',
+        code: 'BLOCKCHAIN_VERIFICATION_UNAVAILABLE',
+      });
+    }
+    const released = await this.prisma.anchorBatch.updateMany({
+      where: { id: batchId, status: AnchorStatus.CONFIRMED, txHash: batch.txHash },
+      data: {
+        status: AnchorStatus.FAILED,
+        failureCode: 'ANCHOR_EVIDENCE_MISSING',
+        errorMessage:
+          'The previously confirmed transaction no longer exists on this network. Historical transaction, proof and confirmation metadata are preserved. The owner may create a new anchor with a new timestamp.',
+        lastCheckedAt: new Date(),
+        nextCheckAt: null,
+      },
+    });
+    if (released.count !== 1)
+      throw new ConflictException({
+        message: 'Anchor state changed during recovery.',
+        code: 'ANCHOR_RECOVERY_STATE_CHANGED',
+      });
+    return this.getOwnedBatch(batchId, ownerId);
   }
 
   async getLatestForContractVersion(
     contractVersionId: string,
     ownerId: string,
   ): Promise<AnchorBatchResponseDto> {
-    const item = await this.prisma.anchorItem.findFirst({
-      where: {
-        contractVersionId,
-        contractVersion: { contract: { createdBy: ownerId } },
-      },
-      orderBy: { batch: { createdAt: 'desc' } },
-      select: { batchId: true },
+    const item = await this.findLatestAnchorItem({
+      contractVersionId,
+      contractVersion: { contract: { createdBy: ownerId } },
     });
     if (!item) {
       throw new NotFoundException({
@@ -163,13 +208,9 @@ export class AnchoringService {
   }
 
   async getLatestForAppendix(appendixId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
-    const item = await this.prisma.anchorItem.findFirst({
-      where: {
-        appendixId,
-        appendix: { contract: { createdBy: ownerId } },
-      },
-      orderBy: { batch: { createdAt: 'desc' } },
-      select: { batchId: true },
+    const item = await this.findLatestAnchorItem({
+      appendixId,
+      appendix: { contract: { createdBy: ownerId } },
     });
     if (!item) {
       throw new NotFoundException({
@@ -180,6 +221,39 @@ export class AnchoringService {
     return this.getOwnedBatch(item.batchId, ownerId);
   }
 
+  private async findLatestAnchorItem(where: Prisma.AnchorItemWhereInput) {
+    const identity = this.blockchainService.getConfiguredIdentity();
+    const scoped = Boolean(identity.contractAddress || identity.chainId !== null);
+    const item = await this.prisma.anchorItem.findFirst({
+      where: {
+        ...where,
+        ...(scoped
+          ? {
+              batch: {
+                ...(identity.chainId !== null ? { chainId: identity.chainId } : {}),
+                ...(identity.contractAddress
+                  ? {
+                      contractAddress: {
+                        equals: identity.contractAddress,
+                        mode: 'insensitive' as const,
+                      },
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      },
+      orderBy: { batch: { createdAt: 'desc' } },
+      select: { batchId: true },
+    });
+    if (item || !scoped) return item;
+    return this.prisma.anchorItem.findFirst({
+      where,
+      orderBy: { batch: { createdAt: 'desc' } },
+      select: { batchId: true },
+    });
+  }
+
   private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
     let blockchainResult: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>;
     try {
@@ -188,6 +262,7 @@ export class AnchoringService {
       );
     } catch (error) {
       await this.markBatchFailed(reservation.batch.id, 'BLOCKCHAIN_BROADCAST_FAILED', error);
+      if (error instanceof ServiceUnavailableException) throw error;
       throw new ServiceUnavailableException({
         message: 'The blockchain transaction could not be broadcast.',
         code: 'BLOCKCHAIN_BROADCAST_FAILED',
@@ -199,7 +274,10 @@ export class AnchoringService {
         reservation.batch.id,
         blockchainResult,
       );
-      return AnchorBatchResponseDto.fromRecord(submittedBatch, reservation.target);
+      return {
+        ...AnchorBatchResponseDto.fromRecord(submittedBatch, reservation.target),
+        isCurrentDeployment: true,
+      };
     } catch {
       // Never mark this reservation FAILED: the transaction has already been broadcast.
       throw new ServiceUnavailableException({
@@ -246,6 +324,7 @@ export class AnchoringService {
   private async reserveFrozenSigningVersion(
     contractId: string,
     ownerId: string,
+    deployment: BlockchainDeploymentMetadata,
   ): Promise<AnchorReservation> {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
@@ -311,7 +390,7 @@ export class AnchoringService {
                   { contractVersionId: contract.signingVersionId },
                   { finalArtifactId: contract.finalArtifact.id },
                 ],
-                batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
+                batch: this.activeDeploymentFilter(deployment),
               },
               select: { batch: { select: { status: true } } },
             });
@@ -333,6 +412,7 @@ export class AnchoringService {
             ]);
             const batch = await transaction.anchorBatch.create({
               data: {
+                ...this.deploymentFields(deployment),
                 strategy: AnchoringStrategy.INDIVIDUAL,
                 status: AnchorStatus.PENDING,
                 itemCount: 2,
@@ -392,6 +472,7 @@ export class AnchoringService {
   private async reserveSignedAppendix(
     appendixId: string,
     ownerId: string,
+    deployment: BlockchainDeploymentMetadata,
   ): Promise<AnchorReservation> {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
@@ -436,7 +517,7 @@ export class AnchoringService {
             const existingAnchor = await transaction.anchorItem.findFirst({
               where: {
                 OR: [{ appendixId: appendix.id }, { finalArtifactId: appendix.finalArtifact.id }],
-                batch: { status: { in: ACTIVE_ANCHOR_STATUSES } },
+                batch: this.activeDeploymentFilter(deployment),
               },
               select: { batch: { select: { status: true } } },
             });
@@ -456,6 +537,7 @@ export class AnchoringService {
             ]);
             const batch = await transaction.anchorBatch.create({
               data: {
+                ...this.deploymentFields(deployment),
                 strategy: AnchoringStrategy.INDIVIDUAL,
                 status: AnchorStatus.PENDING,
                 itemCount: 2,
@@ -510,6 +592,33 @@ export class AnchoringService {
       message: 'Unable to reserve the appendix for anchoring.',
       code: 'APPENDIX_ANCHOR_STATE_CHANGED',
     });
+  }
+
+  private activeDeploymentFilter(
+    deployment: BlockchainDeploymentMetadata,
+  ): Prisma.AnchorBatchWhereInput {
+    return {
+      status: { in: ACTIVE_ANCHOR_STATUSES },
+      OR: [
+        // Legacy reservations with no identity remain blocked until explicitly checked.
+        { chainId: null },
+        {
+          chainId: deployment.chainId,
+          contractAddress: { equals: deployment.contractAddress, mode: 'insensitive' },
+        },
+      ],
+    };
+  }
+
+  private deploymentFields(deployment: BlockchainDeploymentMetadata) {
+    return {
+      networkKey: deployment.networkKey,
+      chainId: deployment.chainId,
+      contractAddress: deployment.contractAddress,
+      deploymentId: deployment.deploymentId,
+      executorAddress: deployment.executorAddress,
+      requiredConfirmations: deployment.requiredConfirmations,
+    };
   }
 
   private getErrorMessage(error: unknown): string {

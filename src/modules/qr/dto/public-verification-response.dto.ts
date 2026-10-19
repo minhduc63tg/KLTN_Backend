@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { BlockchainVerificationMetadataDto } from '../../../blockchain/dto/blockchain-verification-metadata.dto.js';
 
 export class PublicVerificationChecksDto {
   @ApiProperty({ nullable: true })
@@ -13,16 +14,16 @@ export class PublicVerificationChecksDto {
   @ApiProperty()
   transactionConfirmed!: boolean;
 
-  @ApiProperty()
-  onChainRootMatches!: boolean;
+  @ApiProperty({ nullable: true })
+  onChainRootMatches!: boolean | null;
 }
 
-export class PublicVerificationResponseDto {
+export class PublicVerificationResponseDto extends BlockchainVerificationMetadataDto {
   @ApiProperty()
   verified!: boolean;
 
-  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX'] })
-  targetType!: 'CONTRACT_VERSION' | 'APPENDIX';
+  @ApiProperty({ enum: ['CONTRACT_VERSION', 'APPENDIX', 'FINAL_ARTIFACT'] })
+  targetType!: 'CONTRACT_VERSION' | 'APPENDIX' | 'FINAL_ARTIFACT';
 
   @ApiProperty({ example: 'CTR-001' })
   contractCode!: string;

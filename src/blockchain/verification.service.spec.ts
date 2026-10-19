@@ -4,6 +4,7 @@ import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
 import { HashingService } from '../modules/hashing/hashing.service.js';
 import { BlockchainService } from './blockchain.service.js';
+import { BlockchainEvidenceError } from './blockchain-evidence.error.js';
 import { MerkleService } from './merkle.service.js';
 import { VerificationService } from './verification.service.js';
 
@@ -23,6 +24,7 @@ describe('VerificationService', () => {
   const finalArtifactFindFirst = jest.fn();
   const anchorItemFindFirst = jest.fn();
   const getAnchoredBatch = jest.fn();
+  const getConfiguredIdentity = jest.fn();
   const prisma = {
     contractVersion: { findFirst: contractVersionFindFirst },
     appendix: { findFirst: appendixFindFirst },
@@ -31,6 +33,7 @@ describe('VerificationService', () => {
   } as unknown as PrismaService;
   const blockchainService = {
     getAnchoredBatch,
+    getConfiguredIdentity,
   } as unknown as BlockchainService;
   const hashingService = new HashingService();
   const service = new VerificationService(
@@ -42,6 +45,7 @@ describe('VerificationService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    getConfiguredIdentity.mockReturnValue({ chainId: null, contractAddress: null });
     contractVersionFindFirst.mockResolvedValue({
       id: contractVersionId,
       contractId,
@@ -77,6 +81,63 @@ describe('VerificationService', () => {
     });
   });
 
+  it('reports historical local evidence separately when the configured RPC is Amoy', async () => {
+    getConfiguredIdentity.mockReturnValue({
+      chainId: 80002n,
+      contractAddress: '0x0000000000000000000000000000000000000010',
+    });
+    anchorItemFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      leafHash: fileHash,
+      merkleProof: [],
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: fileHash,
+        txHash,
+        chainId: 31337n,
+        contractAddress: '0x0000000000000000000000000000000000000020',
+        requiredConfirmations: 1,
+      },
+    });
+    const result = await service.verifyContractVersion(contractVersionId, ownerId);
+    expect(result).toMatchObject({
+      verified: false,
+      blockchainStatus: 'NETWORK_MISMATCH',
+      chainId: '31337',
+      configuredChainId: '80002',
+    });
+    expect(result.checks).toMatchObject({
+      fileHashMatchesAnchor: true,
+      merkleProofValid: true,
+      onChainRootMatches: null,
+    });
+    expect(getAnchoredBatch).not.toHaveBeenCalled();
+    expect(anchorItemFindFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({ batch: expect.objectContaining({ chainId: 80002n }) }),
+      }),
+    );
+  });
+
+  it.each([
+    'NETWORK_MISMATCH',
+    'PENDING_CONFIRMATIONS',
+    'TRANSACTION_REVERTED',
+    'EVIDENCE_MISMATCH',
+  ] as const)(
+    'keeps the specific blockchain reason %s without claiming the file hash failed',
+    async (code) => {
+      getAnchoredBatch.mockRejectedValue(
+        new BlockchainEvidenceError(code, 'Specific evidence condition'),
+      );
+      const result = await service.verifyContractVersion(contractVersionId, ownerId);
+      expect(result.blockchainStatus).toBe(code);
+      expect(result.verified).toBe(false);
+      expect(result.checks.fileHashMatchesAnchor).toBe(true);
+      expect(result.checks.onChainRootMatches).toBeNull();
+    },
+  );
+
   it('verifies the frozen version across the database, Merkle proof, and blockchain', async () => {
     const result = await service.verifyContractVersion(contractVersionId, ownerId);
 
@@ -101,6 +162,10 @@ describe('VerificationService', () => {
     });
     expect(result).toEqual({
       verified: true,
+      blockchainStatus: 'VERIFIED',
+      chainId: null,
+      configuredChainId: null,
+      contractAddress: null,
       contractId,
       contractVersionId,
       anchorBatchId,
@@ -183,6 +248,10 @@ describe('VerificationService', () => {
     );
     expect(result).toEqual({
       verified: true,
+      blockchainStatus: 'VERIFIED',
+      chainId: null,
+      configuredChainId: null,
+      contractAddress: null,
       contractId,
       appendixId,
       anchorBatchId,
@@ -290,6 +359,15 @@ describe('VerificationService', () => {
     );
   });
 
+  it('rejects an image submitted to final-PDF verification before querying private metadata', async () => {
+    await expect(
+      service.verifyFinalArtifactFile(finalArtifactId, ownerId, Buffer.from([0xff, 0xd8, 0xff])),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'FINAL_ARTIFACT_FILE_TYPE_UNSUPPORTED' }),
+    });
+    expect(finalArtifactFindFirst).not.toHaveBeenCalled();
+  });
+
   it('rejects an appendix without a confirmed anchor', async () => {
     anchorItemFindFirst.mockResolvedValue(null);
 
@@ -362,7 +440,8 @@ describe('VerificationService', () => {
     expect(result.verified).toBe(false);
     expect(result.chainBatchId).toBeNull();
     expect(result.checks.transactionConfirmed).toBe(false);
-    expect(result.checks.onChainRootMatches).toBe(false);
+    expect(result.checks.onChainRootMatches).toBeNull();
+    expect(result.blockchainStatus).toBe('TRANSACTION_NOT_FOUND');
   });
 
   it('returns an invalid result when the root stored on-chain is different', async () => {

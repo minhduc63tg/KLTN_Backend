@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   VerificationService,
@@ -14,7 +14,7 @@ import { PublicVerificationResponseDto } from './dto/public-verification-respons
 const PUBLIC_CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 interface PublishedTarget {
-  targetType: 'CONTRACT_VERSION' | 'APPENDIX';
+  targetType: 'CONTRACT_VERSION' | 'APPENDIX' | 'FINAL_ARTIFACT';
   anchorTarget: AnchorTargetWhere;
   contractCode: string;
   documentCode: string;
@@ -88,21 +88,58 @@ export class QrService {
     return this.toIssueResponse('APPENDIX', code, record.updatedAt);
   }
 
+  async issueFinalArtifactCode(
+    finalArtifactId: string,
+    ownerId: string,
+  ): Promise<IssuePublicVerificationResponseDto> {
+    const artifact = await this.prisma.finalSignedArtifact.findFirst({
+      where: {
+        id: finalArtifactId,
+        OR: [
+          { contract: { createdBy: ownerId } },
+          { appendix: { contract: { createdBy: ownerId } } },
+        ],
+        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
+      },
+      select: { id: true },
+    });
+    if (!artifact) throw this.publicationTargetNotFound();
+
+    const code = this.createCode();
+    const codeHash = this.hashCode(code);
+    const record = await this.prisma.publicVerification.upsert({
+      where: { finalArtifactId: artifact.id },
+      update: { codeHash, createdBy: ownerId },
+      create: { codeHash, finalArtifactId: artifact.id, createdBy: ownerId },
+      select: { updatedAt: true },
+    });
+    return this.toIssueResponse('FINAL_ARTIFACT', code, record.updatedAt);
+  }
+
   async verifyCode(code: string): Promise<PublicVerificationResponseDto> {
-    return this.verifyPublishedTarget(code, null);
+    return this.verifyPublishedTarget(await this.findPublishedTarget(code), null);
   }
 
   async verifyCodeFile(code: string, fileBuffer: Buffer): Promise<PublicVerificationResponseDto> {
     this.hashingService.assertSupportedDocument(fileBuffer);
+    const target = await this.findPublishedTarget(code);
+    const isFinalPdf = target.targetType === 'FINAL_ARTIFACT';
+    if (isFinalPdf) this.hashingService.assertFinalPdf(fileBuffer);
+    const maxBytes = (isFinalPdf ? 50 : 20) * 1024 * 1024;
+    if (fileBuffer.length > maxBytes) {
+      throw new PayloadTooLargeException({
+        message: `The uploaded file exceeds ${isFinalPdf ? 50 : 20} MiB.`,
+        code: 'DOCUMENT_FILE_TOO_LARGE',
+      });
+    }
     const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
-    return this.verifyPublishedTarget(code, uploadedFileHash);
+    return this.verifyPublishedTarget(target, uploadedFileHash);
   }
 
   private async verifyPublishedTarget(
-    code: string,
+    target: PublishedTarget,
     uploadedFileHash: string | null,
   ): Promise<PublicVerificationResponseDto> {
-    const target = await this.findPublishedTarget(code);
     const result = await this.verificationService.verifyAnchorIntegrity(
       target.anchorTarget,
       target.fileHash,
@@ -113,6 +150,10 @@ export class QrService {
 
     return {
       verified: result.verified,
+      blockchainStatus: result.blockchainStatus,
+      chainId: result.chainId,
+      configuredChainId: result.configuredChainId,
+      contractAddress: result.contractAddress,
       targetType: target.targetType,
       contractCode: target.contractCode,
       documentCode: target.documentCode,
@@ -161,6 +202,26 @@ export class QrService {
             contract: { select: { code: true } },
           },
         },
+        finalArtifact: {
+          select: {
+            id: true,
+            fileHash: true,
+            contract: {
+              select: {
+                code: true,
+                title: true,
+                signingVersion: { select: { versionNumber: true } },
+              },
+            },
+            appendix: {
+              select: {
+                code: true,
+                title: true,
+                contract: { select: { code: true } },
+              },
+            },
+          },
+        },
       },
     });
     if (!publication) {
@@ -193,6 +254,22 @@ export class QrService {
       };
     }
 
+    if (publication.finalArtifact) {
+      const artifact = publication.finalArtifact;
+      const document = artifact.contract ?? artifact.appendix;
+      const contractCode = artifact.contract?.code ?? artifact.appendix?.contract.code;
+      if (!document || !contractCode) throw this.publicVerificationNotFound();
+      return {
+        targetType: 'FINAL_ARTIFACT',
+        anchorTarget: { finalArtifactId: artifact.id },
+        contractCode,
+        documentCode: document.code,
+        title: document.title,
+        versionNumber: artifact.contract?.signingVersion?.versionNumber ?? null,
+        fileHash: artifact.fileHash,
+      };
+    }
+
     throw this.publicVerificationNotFound();
   }
 
@@ -205,7 +282,7 @@ export class QrService {
   }
 
   private toIssueResponse(
-    targetType: 'CONTRACT_VERSION' | 'APPENDIX',
+    targetType: PublishedTarget['targetType'],
     code: string,
     issuedAt: Date,
   ): IssuePublicVerificationResponseDto {

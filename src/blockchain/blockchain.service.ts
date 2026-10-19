@@ -1,9 +1,11 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ethers } from 'ethers';
+import { BlockchainEvidenceError } from './blockchain-evidence.error.js';
 
 const REGISTRY_ABI = [
   'function anchorBatch(bytes32 merkleRoot) external',
+  'function getBatchCount() external view returns (uint256)',
   'function getBatch(uint256 batchId) external view returns (bytes32 merkleRoot, uint256 timestamp, address executor)',
   'event BatchAnchored(uint256 indexed batchId, bytes32 indexed merkleRoot, uint256 timestamp, address indexed executor)',
 ] as const;
@@ -71,6 +73,7 @@ export class BlockchainService {
   private readonly deploymentBlock: number;
   private readonly expectedChainId: bigint | null;
   private readonly requiredConfirmations: number;
+  private readonly logBlockRange: number;
 
   constructor(private readonly configService: ConfigService) {
     const rpcUrl = configService.get<string>('BLOCKCHAIN_RPC_URL')?.trim();
@@ -85,6 +88,7 @@ export class BlockchainService {
     this.expectedChainId = configuredChainId ? BigInt(configuredChainId) : null;
     this.requiredConfirmations =
       configService.get<number>('BLOCKCHAIN_REQUIRED_CONFIRMATIONS') ?? 1;
+    this.logBlockRange = configService.get<number>('BLOCKCHAIN_LOG_BLOCK_RANGE') ?? 1_000;
 
     if (!rpcUrl || !privateKey || !contractAddress) {
       this.provider = null;
@@ -94,8 +98,22 @@ export class BlockchainService {
       return;
     }
 
-    this.provider = new ethers.JsonRpcProvider(rpcUrl);
+    const request = new ethers.FetchRequest(rpcUrl);
+    request.timeout = 15_000;
+    this.provider = new ethers.JsonRpcProvider(request);
     this.wallet = new ethers.Wallet(privateKey, this.provider);
+    if (this.expectedChainId !== null && this.expectedChainId !== 31337n) {
+      for (let index = 0; index < 20; index++) {
+        const developmentWallet = ethers.HDNodeWallet.fromPhrase(
+          'test test test test test test test test test test test junk',
+          undefined,
+          `m/44'/60'/0'/0/${index}`,
+        );
+        if (developmentWallet.address === this.wallet.address) {
+          throw new Error('Use a dedicated testnet wallet, not a public Hardhat development key.');
+        }
+      }
+    }
     this.contractAddress = ethers.getAddress(contractAddress);
     this.contract = new ethers.Contract(
       this.contractAddress,
@@ -108,13 +126,51 @@ export class BlockchainService {
     return Boolean(this.provider && this.wallet && this.contract && this.contractAddress);
   }
 
+  getConfiguredIdentity() {
+    return {
+      chainId: this.expectedChainId,
+      contractAddress: this.contractAddress,
+      networkKey: this.networkKey,
+      deploymentId: this.deploymentId,
+    };
+  }
+
+  isCurrentDeployment(identity: {
+    chainId?: bigint | null;
+    contractAddress?: string | null;
+    deploymentId?: string | null;
+    networkKey?: string | null;
+  }): boolean {
+    if (!this.isConfigured()) return false;
+    if (
+      identity.chainId != null &&
+      this.expectedChainId !== null &&
+      identity.chainId !== this.expectedChainId
+    )
+      return false;
+    if (
+      identity.contractAddress &&
+      identity.contractAddress.toLowerCase() !== this.contractAddress!.toLowerCase()
+    )
+      return false;
+    // Deployment labels are descriptive; chain ID and contract address identify on-chain evidence.
+    if (
+      this.expectedChainId === null &&
+      identity.networkKey &&
+      identity.networkKey !== this.networkKey
+    )
+      return false;
+    return true;
+  }
+
   async getDeploymentMetadata(): Promise<BlockchainDeploymentMetadata> {
     this.assertConfigured();
     const network = await this.provider!.getNetwork();
     if (this.expectedChainId !== null && network.chainId !== this.expectedChainId) {
-      throw new Error(
-        `Blockchain RPC chain ID ${network.chainId} does not match configured chain ID ${this.expectedChainId}.`,
-      );
+      throw new ServiceUnavailableException({
+        message: 'The RPC is connected to a different chain than configured.',
+        code: 'BLOCKCHAIN_CHAIN_ID_MISMATCH',
+      });
     }
 
     return {
@@ -132,6 +188,19 @@ export class BlockchainService {
       throw new Error('The Merkle root must be a bytes32 value.');
     }
     const deployment = await this.getDeploymentMetadata();
+    if ((await this.provider!.getCode(this.contractAddress!)) === '0x') {
+      throw new ServiceUnavailableException({
+        message: 'No registry contract exists at the configured address on this network.',
+        code: 'BLOCKCHAIN_REGISTRY_NOT_DEPLOYED',
+      });
+    }
+    await this.contract!.getBatchCount();
+    if ((await this.provider!.getBalance(this.wallet!.address)) === 0n) {
+      throw new ServiceUnavailableException({
+        message: 'The blockchain wallet has no native token to pay gas.',
+        code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+      });
+    }
     const transaction = (await this.contract!.anchorBatch(
       merkleRoot,
     )) as ethers.ContractTransactionResponse;
@@ -158,17 +227,27 @@ export class BlockchainService {
     const event = this.registryInterface.getEvent('BatchAnchored');
     if (!event) throw new Error('The BatchAnchored event is missing from the registry ABI.');
 
-    const logs = await this.provider!.getLogs({
-      address: this.contractAddress!,
-      fromBlock: this.deploymentBlock,
-      toBlock: 'latest',
-      topics: [event.topicHash, null, merkleRoot, ethers.zeroPadValue(this.wallet!.address, 32)],
-    });
-    const log = logs.at(-1);
+    const deployment = await this.getDeploymentMetadata();
+    const latestBlock = await this.provider!.getBlockNumber();
+    let log: ethers.Log | undefined;
+    // Public RPCs limit eth_getLogs ranges. Search newest chunks first.
+    for (
+      let toBlock = latestBlock;
+      toBlock >= this.deploymentBlock;
+      toBlock -= this.logBlockRange
+    ) {
+      const logs = await this.provider!.getLogs({
+        address: this.contractAddress!,
+        fromBlock: Math.max(this.deploymentBlock, toBlock - this.logBlockRange + 1),
+        toBlock,
+        topics: [event.topicHash, null, merkleRoot, ethers.zeroPadValue(this.wallet!.address, 32)],
+      });
+      log = logs.at(-1);
+      if (log) break;
+    }
     if (!log) return null;
 
-    const [deployment, receipt, transaction, block] = await Promise.all([
-      this.getDeploymentMetadata(),
+    const [receipt, transaction, block] = await Promise.all([
       this.provider!.getTransactionReceipt(log.transactionHash),
       this.provider!.getTransaction(log.transactionHash),
       this.provider!.getBlock(log.blockNumber),
@@ -289,26 +368,55 @@ export class BlockchainService {
 
   async getAnchoredBatch(
     txHash: string,
-    identity?: { chainId: bigint | null; contractAddress: string | null },
+    identity?: {
+      chainId: bigint | null;
+      contractAddress: string | null;
+      requiredConfirmations?: number;
+    },
   ): Promise<AnchoredBatchOnChain | null> {
     this.assertConfigured();
     if (!TRANSACTION_HASH_PATTERN.test(txHash)) return null;
+    await this.getDeploymentMetadata();
 
     if (identity?.chainId !== null && identity?.chainId !== undefined) {
       const network = await this.provider!.getNetwork();
       if (network.chainId !== identity.chainId) {
-        throw new Error(
+        throw new BlockchainEvidenceError(
+          'NETWORK_MISMATCH',
           `The configured RPC is on chain ${network.chainId}, but this batch belongs to chain ${identity.chainId}.`,
         );
       }
     }
 
     const receipt = await this.provider!.getTransactionReceipt(txHash);
-    if (!receipt || receipt.status !== 1) return null;
-    return this.readAnchoredBatch(
+    if (!receipt) return null;
+    if (receipt.status !== 1)
+      throw new BlockchainEvidenceError('TRANSACTION_REVERTED', 'The anchor transaction reverted.');
+    if (identity?.requiredConfirmations) {
+      const latestBlock = await this.provider!.getBlockNumber();
+      if (latestBlock - receipt.blockNumber + 1 < identity.requiredConfirmations) {
+        throw new BlockchainEvidenceError(
+          'PENDING_CONFIRMATIONS',
+          'The transaction has not reached the required confirmation depth.',
+        );
+      }
+    }
+    const anchoredBatch = await this.readAnchoredBatch(
       receipt,
       ethers.getAddress(identity?.contractAddress ?? this.contractAddress!),
     );
+    if (!anchoredBatch)
+      throw new BlockchainEvidenceError(
+        'EVIDENCE_MISMATCH',
+        'No matching registry anchor event exists in this transaction.',
+      );
+    return anchoredBatch;
+  }
+
+  async isTransactionMissing(txHash: string): Promise<boolean> {
+    this.assertConfigured();
+    await this.getDeploymentMetadata();
+    return (await this.provider!.getTransaction(txHash)) === null;
   }
 
   private async readAnchoredBatch(
@@ -345,7 +453,10 @@ export class BlockchainService {
       const executor = ethers.getAddress(String(storedBatch[2]));
 
       if (merkleRoot !== eventRoot || timestamp !== eventTimestamp || executor !== eventExecutor) {
-        throw new Error('Blockchain batch storage does not match its anchor event.');
+        throw new BlockchainEvidenceError(
+          'EVIDENCE_MISMATCH',
+          'Blockchain batch storage does not match its anchor event.',
+        );
       }
       return { batchId, merkleRoot, timestamp, executor };
     }

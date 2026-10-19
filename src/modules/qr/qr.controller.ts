@@ -28,7 +28,8 @@ import { IssuePublicVerificationResponseDto } from './dto/issue-public-verificat
 import { PublicVerificationResponseDto } from './dto/public-verification-response.dto.js';
 import { QrService } from './qr.service.js';
 
-const MAX_DOCUMENT_SIZE = 20 * 1024 * 1024;
+// The service keeps source documents at 20 MiB and permits final PDFs up to 50 MiB.
+const MAX_DOCUMENT_SIZE = 50 * 1024 * 1024;
 
 @ApiTags('qr')
 @ApiBearerAuth()
@@ -59,6 +60,18 @@ export class QrController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<IssuePublicVerificationResponseDto> {
     return this.qrService.issueAppendixCode(id, user.id);
+  }
+
+  @Post('final-artifact/:id')
+  @ApiOperation({
+    summary: 'Issue or rotate the public verification code for an owned anchored final PDF',
+  })
+  @ApiCreatedResponse({ type: IssuePublicVerificationResponseDto })
+  issueFinalArtifactCode(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<IssuePublicVerificationResponseDto> {
+    return this.qrService.issueFinalArtifactCode(id, user.id);
   }
 }
 
