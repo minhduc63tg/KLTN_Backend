@@ -12,6 +12,15 @@ describe('OtpService delivery errors', () => {
 
   it.each([
     [
+      'password reset',
+      () => service.sendPasswordResetLink('user@example.com', 'test-token', new Date()),
+    ],
+    [
+      'notification',
+      () =>
+        service.sendNotification('user@example.com', 'Title', 'Body', '/app/signing', 'test-key'),
+    ],
+    [
       'registration OTP',
       () => service.sendRegistrationOtp('user@example.com', 'User', '123456', new Date()),
     ],

@@ -8,6 +8,9 @@ import { AuthService } from './auth.service.js';
 import { JwtStrategy } from './jwt.strategy.js';
 import { OtpService } from './otp.service.js';
 import { PasswordService } from './password.service.js';
+import { PasswordResetController } from './password-reset.controller.js';
+import { PasswordResetService } from './password-reset.service.js';
+import { RequestThrottleService } from './request-throttle.service.js';
 
 @Module({
   imports: [
@@ -15,8 +18,16 @@ import { PasswordService } from './password.service.js';
     JwtModule.register({}),
     UsersModule,
   ],
-  controllers: [AuthController],
-  providers: [AuthService, PasswordService, JwtStrategy, JwtAuthGuard, OtpService],
+  controllers: [AuthController, PasswordResetController],
+  providers: [
+    AuthService,
+    PasswordService,
+    JwtStrategy,
+    JwtAuthGuard,
+    OtpService,
+    PasswordResetService,
+    RequestThrottleService,
+  ],
   exports: [JwtAuthGuard, OtpService],
 })
 export class AuthModule {}

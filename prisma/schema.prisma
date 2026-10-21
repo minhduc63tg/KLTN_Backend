@@ -135,6 +135,8 @@ model User {
   signerRows                  ContractSigner[]
   auditLogs                   AuditLog[]
   publicVerifications         PublicVerification[] @relation("PublicVerificationCreator")
+  passwordReset               PasswordResetToken?
+  notifications               Notification[]
 
   @@map("users")
 }
@@ -199,6 +201,7 @@ model Contract {
   reminders            Reminder[]
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
+  notifications        Notification[]
 
   @@index([createdBy])
   @@index([partnerId])
@@ -258,6 +261,7 @@ model Appendix {
   publicVerification   PublicVerification?
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
+  notifications        Notification[]
 
   @@unique([contractId, code])
   @@index([archivedAt])
@@ -291,12 +295,14 @@ model ContractSigner {
   signedAt                   DateTime?                @map("signed_at") @db.Timestamptz(6)
   declinedAt                 DateTime?                @map("declined_at") @db.Timestamptz(6)
   declineReason              String?                  @map("decline_reason") @db.VarChar(1000)
+  lastReminderAt             DateTime?                @map("last_reminder_at") @db.Timestamptz(6)
   createdAt                  DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                  DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
   contract                   Contract                 @relation(fields: [contractId], references: [id], onDelete: Cascade)
   appendix                   Appendix?                @relation(fields: [appendixId], references: [id], onDelete: Cascade)
   user                       User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
   evidence                   SigningEvidence?
+  notifications              Notification[]
 
   @@index([contractId])
   @@index([appendixId])
@@ -368,20 +374,83 @@ model Reminder {
 }
 
 model AuditLog {
-  id         String   @id @default(uuid()) @db.Uuid
-  entityType String   @map("entity_type") @db.VarChar(100)
-  entityId   String   @map("entity_id") @db.Uuid
-  action     String   @db.VarChar(100)
-  actorId    String?  @map("actor_id") @db.Uuid
-  actorType  String   @map("actor_type") @db.VarChar(50)
-  metadata   Json?    @db.JsonB
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  actor      User?    @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  id                String             @id @default(uuid()) @db.Uuid
+  entityType        String             @map("entity_type") @db.VarChar(100)
+  entityId          String             @map("entity_id") @db.Uuid
+  action            String             @db.VarChar(100)
+  actorId           String?            @map("actor_id") @db.Uuid
+  actorType         String             @map("actor_type") @db.VarChar(50)
+  metadata          Json?              @db.JsonB
+  createdAt         DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  actor             User?              @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  notificationEvent NotificationEvent?
 
   @@index([entityType, entityId])
   @@index([actorId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model PasswordResetToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @unique @map("user_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash") @db.VarChar(64)
+  credentialHash String    @map("credential_hash") @db.VarChar(64)
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt         DateTime? @map("used_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+model RequestThrottle {
+  key       String   @id @db.VarChar(160)
+  count     Int      @default(1)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@index([expiresAt])
+  @@map("request_throttles")
+}
+
+model Notification {
+  id             String          @id @default(uuid()) @db.Uuid
+  dedupeKey      String          @unique @map("dedupe_key") @db.VarChar(250)
+  type           String          @db.VarChar(50)
+  userId         String?         @map("user_id") @db.Uuid
+  recipientEmail String          @map("recipient_email") @db.VarChar(320)
+  contractId     String          @map("contract_id") @db.Uuid
+  appendixId     String?         @map("appendix_id") @db.Uuid
+  signerId       String?         @map("signer_id") @db.Uuid
+  title          String          @db.VarChar(700)
+  body           String          @db.Text
+  actionPath     String?         @map("action_path") @db.VarChar(500)
+  status         ReminderStatus  @default(PENDING)
+  attemptCount   Int             @default(0) @map("attempt_count")
+  scheduledAt    DateTime        @default(now()) @map("scheduled_at") @db.Timestamptz(6)
+  sentAt         DateTime?       @map("sent_at") @db.Timestamptz(6)
+  readAt         DateTime?       @map("read_at") @db.Timestamptz(6)
+  lockToken      String?         @map("lock_token") @db.VarChar(64)
+  lockedUntil    DateTime?       @map("locked_until") @db.Timestamptz(6)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  user           User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contract       Contract        @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix       Appendix?       @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  signer         ContractSigner? @relation(fields: [signerId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt, createdAt])
+  @@index([status, scheduledAt, lockedUntil])
+  @@index([signerId, createdAt])
+  @@map("notifications")
+}
+
+model NotificationEvent {
+  eventId   String   @id @map("event_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  event     AuditLog @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@map("notification_events")
 }
 
 model AnchorBatch {

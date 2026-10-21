@@ -1,10 +1,62 @@
 import { validateEnvironment } from './env.validation.js';
 
 describe('validateEnvironment', () => {
+  it('rejects invalid notification flags and unsafe web email-link origins', () => {
+    const config = {
+      DATABASE_URL: 'postgresql://user:password@localhost/contracts',
+      JWT_ACCESS_SECRET: 'test-access-secret-at-least-32-chars',
+      JWT_REFRESH_SECRET: 'test-refresh-secret-at-least-32-chars',
+    };
+    expect(() => validateEnvironment({ ...config, NOTIFICATIONS_ENABLED: 'maybe' })).toThrow(
+      'NOTIFICATIONS_ENABLED',
+    );
+    expect(() => validateEnvironment({ ...config, WEB_APP_URL: 'javascript:alert(1)' })).toThrow(
+      'WEB_APP_URL',
+    );
+    expect(() =>
+      validateEnvironment({ ...config, WEB_APP_URL: 'https://example.com/reset?token=secret' }),
+    ).toThrow('WEB_APP_URL');
+    expect(() =>
+      validateEnvironment({ ...config, NODE_ENV: 'production', WEB_APP_URL: 'http://example.com' }),
+    ).toThrow('HTTPS');
+    expect(() =>
+      validateEnvironment({
+        ...config,
+        NODE_ENV: 'production',
+        RESEND_API_KEY: 'test',
+        RESEND_DOMAIN: 'example.com',
+      }),
+    ).toThrow('WEB_APP_URL');
+  });
   const validAuthenticationConfig = {
     JWT_ACCESS_SECRET: 'access-secret-with-at-least-32-characters',
     JWT_REFRESH_SECRET: 'refresh-secret-with-at-least-32-characters',
   };
+
+  it.each([
+    'http://localhost:5173, http://localhost:8081',
+    'http://localhost:5173,http://localhost:8081',
+  ])('explains that a WEB_APP_URL origin list belongs in CORS_ORIGINS: %s', (WEB_APP_URL) => {
+    expect(() =>
+      validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost/contracts',
+        ...validAuthenticationConfig,
+        WEB_APP_URL,
+      }),
+    ).toThrow('Use CORS_ORIGINS for multiple allowed origins');
+  });
+
+  it('accepts a single email-link origin without changing the independent CORS origin list', () => {
+    const CORS_ORIGINS = 'http://localhost:5173, http://localhost:8081';
+    const result = validateEnvironment({
+      DATABASE_URL: 'postgresql://user:password@localhost/contracts',
+      ...validAuthenticationConfig,
+      WEB_APP_URL: 'http://localhost:5173',
+      CORS_ORIGINS,
+    });
+    expect(result.WEB_APP_URL).toBe('http://localhost:5173');
+    expect(result.CORS_ORIGINS).toBe(CORS_ORIGINS);
+  });
 
   it('requires the correct chain ID for Polygon Amoy', () => {
     expect(() =>

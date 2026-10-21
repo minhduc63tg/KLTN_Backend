@@ -23,6 +23,37 @@ function requirePostgresUrl(value: string, key: string): void {
 }
 
 export function validateEnvironment(config: Record<string, unknown>): Record<string, unknown> {
+  if (!['true', 'false'].includes(String(config.NOTIFICATIONS_ENABLED ?? 'true').toLowerCase())) {
+    throw new Error('NOTIFICATIONS_ENABLED must be true or false.');
+  }
+  if (config.WEB_APP_URL) {
+    if (String(config.WEB_APP_URL).includes(',')) {
+      throw new Error(
+        'WEB_APP_URL must contain exactly one web origin, e.g. http://localhost:5173. Use CORS_ORIGINS for multiple allowed origins.',
+      );
+    }
+    let webUrl: URL;
+    try {
+      webUrl = new URL(String(config.WEB_APP_URL));
+    } catch {
+      throw new Error(
+        'WEB_APP_URL must be a valid HTTP(S) origin, e.g. http://localhost:5173, not a list of URLs.',
+      );
+    }
+    if (
+      !['http:', 'https:'].includes(webUrl.protocol) ||
+      webUrl.username ||
+      webUrl.password ||
+      webUrl.search ||
+      webUrl.hash ||
+      webUrl.pathname !== '/'
+    )
+      throw new Error(
+        'WEB_APP_URL must be an HTTP(S) origin without credentials, path, query or fragment.',
+      );
+    if (config.NODE_ENV === 'production' && webUrl.protocol !== 'https:')
+      throw new Error('WEB_APP_URL must use HTTPS in production.');
+  }
   for (const key of REQUIRED_URL_VARIABLES) {
     requirePostgresUrl(requireNonEmptyString(config, key), key);
   }
@@ -48,6 +79,9 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   const hasResendDomain = typeof resendDomain === 'string' && resendDomain.trim() !== '';
   if (hasResendApiKey !== hasResendDomain) {
     throw new Error('RESEND_API_KEY and RESEND_DOMAIN must be configured together.');
+  }
+  if (config.NODE_ENV === 'production' && hasResendApiKey && !config.WEB_APP_URL) {
+    throw new Error('WEB_APP_URL with HTTPS is required for production email links.');
   }
 
   const geminiApiKey = config.GEMINI_API_KEY;
@@ -217,6 +251,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
 
   return {
     ...config,
+    NOTIFICATIONS_ENABLED: String(config.NOTIFICATIONS_ENABLED ?? 'true').toLowerCase(),
     NODE_ENV: config.NODE_ENV ?? 'development',
     PORT: port,
     API_PREFIX: config.API_PREFIX ?? 'api/v1',

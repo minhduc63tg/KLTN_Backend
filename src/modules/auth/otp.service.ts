@@ -77,16 +77,60 @@ export class OtpService {
     );
   }
 
-  private async sendEmail(email: string, subject: string, html: string): Promise<void> {
+  async sendPasswordResetLink(email: string, token: string, expiresAt: Date): Promise<void> {
+    if (!this.resend || !this.fromAddress) throw this.deliveryNotConfigured();
+    const url = new URL(
+      '/reset-password',
+      this.configService.get<string>('WEB_APP_URL', 'http://localhost:5173'),
+    );
+    url.hash = new URLSearchParams({ token }).toString();
+    await this.sendEmail(
+      email,
+      'Đặt lại mật khẩu ContractHub',
+      `<p>Bạn vừa yêu cầu đặt lại mật khẩu.</p><p><a href="${this.escapeHtml(url.toString())}">Đặt lại mật khẩu</a></p><p>Liên kết chỉ dùng một lần và hết hạn lúc ${this.formatVietnameseDate(expiresAt)}.</p><p>Nếu bạn không yêu cầu, hãy bỏ qua email này. Không chia sẻ liên kết với người khác.</p>`,
+    );
+  }
+
+  async sendNotification(
+    email: string,
+    title: string,
+    body: string,
+    actionPath: string | null,
+    idempotencyKey: string,
+  ): Promise<void> {
+    if (!this.resend || !this.fromAddress) throw this.deliveryNotConfigured();
+    const url = actionPath
+      ? new URL(
+          actionPath,
+          this.configService.get<string>('WEB_APP_URL', 'http://localhost:5173'),
+        ).toString()
+      : null;
+    await this.sendEmail(
+      email,
+      title,
+      `<p>${this.escapeHtml(body).replace(/\n/g, '<br>')}</p>${url ? `<p><a href="${this.escapeHtml(url)}">Mở trên ContractHub</a></p>` : ''}`,
+      idempotencyKey,
+    );
+  }
+
+  private async sendEmail(
+    email: string,
+    subject: string,
+    html: string,
+    idempotencyKey?: string,
+  ): Promise<void> {
     if (!this.resend || !this.fromAddress) {
       throw this.deliveryNotConfigured();
     }
-    const { error } = await this.resend.emails.send({
-      from: this.fromAddress,
-      to: email,
-      subject,
-      html,
-    });
+    const { error } = await this.resend.emails.send(
+      {
+        from: this.fromAddress,
+        to: email,
+        subject,
+        html,
+      },
+      idempotencyKey ? { idempotencyKey } : undefined,
+    );
     if (error) throw new Error(error.message);
     this.logger.log(`Email sent to ${email}`);
   }

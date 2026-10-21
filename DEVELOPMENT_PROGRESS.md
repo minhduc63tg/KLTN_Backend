@@ -2,6 +2,15 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-21 - Signing Reminders, Notifications and Password Recovery
+
+- Validation: 34 suites / 299 tests passed; strict typecheck, production build and Prisma validation passed. Module-level HTTP tests use the real JWT guard; no external emails are sent by tests.
+- Added owner-scoped manual signing reminders and automatic reminders after 24h without progress, sharing a persistent 24h signer cooldown. Guest invitations/OTPs are not replaced.
+- Added account-scoped notification inbox/read APIs and a durable email outbox for signing completion and expiry. Audit-event receipts, recipient deduplication, delivery leases, paced provider submissions and bounded idempotent retries survive restarts.
+- Added generic public password-recovery requests, persistent email/IP throttles, hashed 15-minute single-use tokens, credential-version checks and atomic reset/session revocation. No automatic login or plaintext recovery-token persistence.
+- Applied migration `20261021010000_notifications_password_reset`; regenerated Prisma Client. A real PostgreSQL smoke check verified reminder scopes/cooldowns, event dedupe, expiry, inbox ownership/read state and password reset/session revocation using disposable fixtures in one rolled-back transaction; no emails/uploads/chain calls.
+- Web integration and acceptance checklist: `../NHAC_KY_THONG_BAO_QUEN_MAT_KHAU.md`. Live mailbox/browser acceptance is still manual; actual `.env`, mobile and blockchain deployment are unchanged.
+
 ## 2026-10-21 - Document Lifecycle Authentication Dependency Fix
 
 - Registered Passport's JWT options and the JWT guard within `DocumentLifecycleModule`, fixing startup failure when resolving `AuthModuleOptions`.

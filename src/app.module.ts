@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { DocumentLifecycleModule } from './modules/document-lifecycle/document-lifecycle.module.js';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvironment } from './config/env.validation.js';
@@ -35,6 +36,7 @@ import { AuditLogsModule } from './modules/audit-logs/audit-logs.module.js';
     AiModule,
     AuditLogsModule,
     DocumentLifecycleModule,
+    NotificationsModule,
   ],
 })
 export class AppModule {}
