@@ -1,9 +1,10 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ArchiveFilterDto } from '../../document-lifecycle/dto/lifecycle-action.dto.js';
 import { Type } from 'class-transformer';
 import { IsEnum, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 import { ContractStatus } from '../../../generated/prisma/enums.js';
 
-export class ListContractsQueryDto {
+export class ListContractsQueryDto extends ArchiveFilterDto {
   @ApiPropertyOptional({ default: 1, minimum: 1 })
   @Type(() => Number)
   @IsInt()

@@ -14,6 +14,13 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
+import { closeSigning } from '../document-lifecycle/close-signing.js';
+import {
+  assertNotArchived,
+  assertSigningDates,
+  businessToday,
+  isPastExpiry,
+} from '../document-lifecycle/lifecycle-policy.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import {
   AppendixStatus,
@@ -74,6 +81,8 @@ const signerSelect = {
   documentViewedAt: true,
   viewedDocumentHash: true,
   signedAt: true,
+  declinedAt: true,
+  declineReason: true,
   createdAt: true,
   updatedAt: true,
 } as const;
@@ -85,6 +94,9 @@ const signingDocumentRelationsSelect = {
       title: true,
       status: true,
       signingVersionId: true,
+      archivedAt: true,
+      expiryDate: true,
+      closureReason: true,
       signingVersion: {
         select: {
           id: true,
@@ -105,6 +117,8 @@ const signingDocumentRelationsSelect = {
       title: true,
       status: true,
       fileHash: true,
+      archivedAt: true,
+      closureReason: true,
       filePublicId: true,
       finalArtifact: {
         select: { fileHash: true, filePublicId: true },
@@ -300,6 +314,15 @@ export class SignersService {
             {
               appendixId: null,
               contract: {
+                archivedAt: null,
+                AND: [
+                  {
+                    OR: [
+                      { expiryDate: null },
+                      { expiryDate: { gte: new Date(`${businessToday()}T00:00:00.000Z`) } },
+                    ],
+                  },
+                ],
                 status: {
                   in: [ContractStatus.PENDING_SIGNATURE, ContractStatus.PARTIALLY_SIGNED],
                 },
@@ -308,7 +331,15 @@ export class SignersService {
             },
             {
               appendixId: { not: null },
-              appendix: { status: AppendixStatus.PENDING_SIGNATURE },
+              contract: {
+                archivedAt: null,
+                status: { in: ['SIGNED', 'ACTIVE'] },
+                OR: [
+                  { expiryDate: null },
+                  { expiryDate: { gte: new Date(`${businessToday()}T00:00:00.000Z`) } },
+                ],
+              },
+              appendix: { status: AppendixStatus.PENDING_SIGNATURE, archivedAt: null },
             },
           ],
         },
@@ -332,15 +363,9 @@ export class SignersService {
         code: 'SIGNER_NOT_AUTHORIZED',
       });
     }
-    if (signer.status !== SignerStatus.PENDING && signer.status !== SignerStatus.SIGNED) {
-      throw new ConflictException({
-        message: 'This signing assignment cannot be viewed in its current state.',
-        code: 'SIGNER_DOCUMENT_NOT_AVAILABLE',
-      });
-    }
-    if (signer.status === SignerStatus.PENDING) this.assertSigningOpen(signer);
+    this.requireSigningDocument(signer);
     const file = await this.downloadSigningDocument(signer);
-    if (signer.status === SignerStatus.PENDING) {
+    if (signer.status === SignerStatus.PENDING && this.isSigningOpen(signer)) {
       await this.acknowledgeDocumentViewed(signer.id, this.requireSigningDocument(signer).fileHash);
     }
     return file;
@@ -534,10 +559,14 @@ export class SignersService {
               signingVersionId: true,
               code: true,
               title: true,
+              archivedAt: true,
+              expiryDate: true,
             },
           });
           if (!contract) this.throwContractNotFound();
           this.assertContractDraft(contract.status);
+          assertNotArchived(contract.archivedAt);
+          assertSigningDates(contract.expiryDate);
           const version = await transaction.contractVersion.findFirst({
             where: { id: versionId, contractId: contract.id },
             select: { id: true },
@@ -549,6 +578,7 @@ export class SignersService {
               createdBy: ownerId,
               status: ContractStatus.DRAFT,
               signingVersionId: null,
+              archivedAt: null,
             },
             data: {
               status: ContractStatus.PENDING_SIGNATURE,
@@ -608,17 +638,27 @@ export class SignersService {
               code: true,
               title: true,
               status: true,
-              contract: { select: { status: true } },
+              archivedAt: true,
+              contract: { select: { status: true, archivedAt: true, expiryDate: true } },
             },
           });
           if (!appendix) this.throwAppendixNotFound();
           this.assertAppendixDraft(appendix.status);
+          assertNotArchived(appendix.archivedAt);
+          assertNotArchived(appendix.contract.archivedAt);
+          assertSigningDates(appendix.contract.expiryDate);
+          if (!['SIGNED', 'ACTIVE'].includes(appendix.contract.status))
+            throw new ConflictException({
+              message: 'The parent contract must be fully signed and not expired.',
+              code: 'APPENDIX_PARENT_NOT_SIGNED',
+            });
           this.assertContractAllowsAppendixChanges(appendix.contract.status);
           const parentLock = await transaction.contract.updateMany({
             where: {
               id: appendix.contractId,
               createdBy: ownerId,
               status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] },
+              archivedAt: null,
             },
             data: { updatedAt: new Date() },
           });
@@ -627,6 +667,7 @@ export class SignersService {
             where: {
               id: appendixId,
               status: AppendixStatus.DRAFT,
+              archivedAt: null,
               contract: { status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] } },
             },
             data: { status: AppendixStatus.PENDING_SIGNATURE },
@@ -689,8 +730,12 @@ export class SignersService {
 
     const otp = randomInt(0, 1_000_000).toString().padStart(6, '0');
     const expiresAt = new Date(now.getTime() + this.otpTtlSeconds * 1000);
-    await this.prisma.contractSigner.update({
-      where: { id: signer.id },
+    const challengeCreated = await this.prisma.contractSigner.updateMany({
+      where: {
+        id: signer.id,
+        status: { in: [SignerStatus.PENDING, SignerStatus.OTP_VERIFIED] },
+        invitationTokenHash: signer.invitationTokenHash,
+      },
       data: {
         status: SignerStatus.PENDING,
         otpHash: this.hashOtp(signer.id, otp),
@@ -699,6 +744,7 @@ export class SignersService {
         otpLastSentAt: now,
       },
     });
+    if (challengeCreated.count !== 1) this.throwSigningStateChanged();
     await this.otpService.sendGuestOtp(signer.email, signer.fullName, otp, expiresAt);
     return {
       expiresAt,
@@ -888,6 +934,95 @@ export class SignersService {
     return signed.signer;
   }
 
+  async declineAsRegistered(
+    signerId: string,
+    userId: string,
+    reason: string,
+  ): Promise<SignerResponseDto> {
+    return this.decline(signerId, reason, { userId });
+  }
+
+  async declineAsGuest(
+    signerId: string,
+    token: string,
+    reason: string,
+  ): Promise<SignerResponseDto> {
+    const payload = await this.verifyGuestSigningToken(token);
+    if (payload.signerId !== signerId || payload.sub !== signerId)
+      throw new UnauthorizedException({
+        message: 'Invalid guest token scope.',
+        code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID',
+      });
+    return this.decline(signerId, reason, { payload });
+  }
+
+  private async decline(
+    signerId: string,
+    reason: string,
+    actor: { userId?: string; payload?: GuestSigningPayload },
+  ): Promise<SignerResponseDto> {
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          const signer = await tx.contractSigner.findUnique({
+            where: { id: signerId },
+            select: signingAssignmentSelect,
+          });
+          if (!signer) this.throwSignerNotFound();
+          if (
+            actor.userId
+              ? signer.userId !== actor.userId
+              : !actor.payload ||
+                signer.userId ||
+                signer.contractId !== actor.payload.contractId ||
+                signer.appendixId !== actor.payload.appendixId
+          )
+            throw new ForbiddenException({
+              message: 'This signer is not assigned to the current identity.',
+              code: 'SIGNER_NOT_AUTHORIZED',
+            });
+          this.assertSigningOpen(signer);
+          const expected = actor.userId ? SignerStatus.PENDING : SignerStatus.OTP_VERIFIED;
+          if (signer.status !== expected)
+            throw new ConflictException({
+              message: 'This signing assignment is no longer pending.',
+              code: 'SIGNING_STATE_CHANGED',
+            });
+          const changed = await tx.contractSigner.updateMany({
+            where: { id: signerId, status: expected },
+            data: {
+              status: 'DECLINED',
+              declinedAt: new Date(),
+              declineReason: reason,
+              invitationTokenHash: null,
+              invitationExpiresAt: null,
+              otpHash: null,
+              otpExpiresAt: null,
+              otpVerifiedAt: null,
+            },
+          });
+          if (changed.count !== 1) this.throwSigningStateChanged();
+          await closeSigning(
+            tx,
+            { contractId: signer.contractId, appendixId: signer.appendixId },
+            'REJECTED',
+            reason,
+            { id: signer.userId, type: signer.userId ? 'REGISTERED_USER' : 'GUEST', signerId },
+          );
+          return SignerResponseDto.fromRecord(
+            await tx.contractSigner.findUniqueOrThrow({
+              where: { id: signerId },
+              select: signerSelect,
+            }),
+          );
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 15_000 },
+      );
+    } catch (error) {
+      this.rethrowSigningStateConflict(error);
+    }
+  }
+
   private async createSigner(
     contractId: string,
     appendixId: string | null,
@@ -981,10 +1116,12 @@ export class SignersService {
               select: {
                 status: true,
                 signingVersionId: true,
+                archivedAt: true,
+                expiryDate: true,
                 signingVersion: { select: { fileHash: true } },
               },
             },
-            appendix: { select: { status: true, fileHash: true } },
+            appendix: { select: { status: true, fileHash: true, archivedAt: true } },
           },
         });
         if (!signer) this.throwSignerNotFound();
@@ -1305,11 +1442,26 @@ export class SignersService {
 
   private isSigningOpen(signer: {
     appendixId: string | null;
-    contract: { status: ContractStatus; signingVersionId: string | null };
-    appendix: { status: AppendixStatus } | null;
+    contract: {
+      status: ContractStatus;
+      signingVersionId: string | null;
+      archivedAt?: Date | null;
+      expiryDate?: Date | null;
+    };
+    appendix: { status: AppendixStatus; archivedAt?: Date | null } | null;
   }): boolean {
+    if (
+      signer.contract.archivedAt ||
+      isPastExpiry(signer.contract.expiryDate) ||
+      ['CANCELLED', 'REJECTED', 'ARCHIVED', 'EXPIRED'].includes(signer.contract.status)
+    )
+      return false;
     if (signer.appendixId) {
-      return signer.appendix?.status === AppendixStatus.PENDING_SIGNATURE;
+      return (
+        ['SIGNED', 'ACTIVE'].includes(signer.contract.status) &&
+        !signer.appendix?.archivedAt &&
+        signer.appendix?.status === AppendixStatus.PENDING_SIGNATURE
+      );
     }
     return (
       (signer.contract.status === ContractStatus.PENDING_SIGNATURE ||
@@ -1353,7 +1505,21 @@ export class SignersService {
       canSignReason = 'Lượt ký này đã bị từ chối.';
     } else if (signer.status === SignerStatus.EXPIRED) {
       assignmentState = 'EXPIRED';
-      canSignReason = 'Lời mời ký đã hết hạn.';
+      canSignReason =
+        isPastExpiry(signer.contract.expiryDate) || signer.contract.status === 'EXPIRED'
+          ? 'Hợp đồng đã qua ngày hết hạn; yêu cầu ký đã kết thúc.'
+          : 'Lời mời ký đã hết hạn.';
+    } else if (
+      ['CANCELLED', 'REJECTED'].includes(
+        signer.appendixId ? (signer.appendix?.status ?? '') : signer.contract.status,
+      ) ||
+      signer.status === SignerStatus.CANCELLED
+    ) {
+      assignmentState = 'CANCELLED';
+      canSignReason = 'Yêu cầu ký đã kết thúc; không thể ký tiếp.';
+    } else if (isPastExpiry(signer.contract.expiryDate) || signer.contract.status === 'EXPIRED') {
+      assignmentState = 'EXPIRED';
+      canSignReason = 'Hợp đồng đã qua ngày hết hạn; không thể ký tiếp.';
     } else if (!document) {
       assignmentState = 'UNAVAILABLE';
       canSignReason = 'Tài liệu ký chưa sẵn sàng.';
@@ -1363,20 +1529,39 @@ export class SignersService {
       assignmentState = 'CONFIGURED';
       canSignReason = 'Chủ sở hữu chưa mở tài liệu cho quy trình ký.';
     }
-    return SigningAssignmentResponseDto.fromAssignment(
-      signer,
-      document,
-      canSign,
-      assignmentState,
-      canSignReason,
+    return Object.assign(
+      SigningAssignmentResponseDto.fromAssignment(
+        signer,
+        document,
+        canSign,
+        assignmentState,
+        canSignReason,
+      ),
+      {
+        canViewDocument: Boolean(document),
+        documentStatus: signer.appendixId
+          ? (signer.appendix?.status ?? null)
+          : signer.contract.status,
+        closureReason: signer.appendixId
+          ? (signer.appendix?.closureReason ?? null)
+          : (signer.contract.closureReason ?? null),
+      },
     );
   }
 
   private assertSigningOpen(signer: {
     appendixId: string | null;
-    contract: { status: ContractStatus; signingVersionId: string | null };
-    appendix: { status: AppendixStatus } | null;
+    contract: {
+      status: ContractStatus;
+      signingVersionId: string | null;
+      archivedAt?: Date | null;
+      expiryDate?: Date | null;
+    };
+    appendix: { status: AppendixStatus; archivedAt?: Date | null } | null;
   }): void {
+    assertSigningDates(signer.contract.expiryDate);
+    assertNotArchived(signer.contract.archivedAt);
+    assertNotArchived(signer.appendix?.archivedAt);
     if (!this.isSigningOpen(signer)) {
       if (signer.appendixId) {
         throw new ConflictException({
@@ -1426,6 +1611,7 @@ export class SignersService {
         id: contractId,
         createdBy: ownerId,
         status: ContractStatus.DRAFT,
+        archivedAt: null,
       },
       data: { updatedAt: new Date() },
     });
@@ -1547,6 +1733,7 @@ export class SignersService {
         id: contractId,
         createdBy: ownerId,
         status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] },
+        archivedAt: null,
       },
       data: { updatedAt: new Date() },
     });
@@ -1559,6 +1746,7 @@ export class SignersService {
         id: appendixId,
         contractId,
         status: AppendixStatus.DRAFT,
+        archivedAt: null,
       },
       data: { updatedAt: new Date() },
     });

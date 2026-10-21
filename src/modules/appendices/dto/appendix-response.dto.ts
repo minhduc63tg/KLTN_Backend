@@ -2,6 +2,10 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { AppendixStatus, FinalizationStatus } from '../../../generated/prisma/enums.js';
 
 export interface AppendixRecord {
+  archivedAt?: Date | null;
+  closedAt?: Date | null;
+  closureReason?: string | null;
+  contract?: { expiryDate: Date | null; archivedAt: Date | null };
   id: string;
   contractId: string;
   code: string;
@@ -19,6 +23,20 @@ export interface AppendixRecord {
 }
 
 export class AppendixResponseDto {
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  archivedAt!: Date | null;
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  closedAt!: Date | null;
+  @ApiPropertyOptional({ nullable: true })
+  closureReason!: string | null;
+  @ApiPropertyOptional({
+    format: 'date',
+    nullable: true,
+    description: 'Inherited from the parent contract',
+  })
+  expiryDate!: Date | null;
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  parentArchivedAt!: Date | null;
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -64,6 +82,11 @@ export class AppendixResponseDto {
   static fromRecord(appendix: AppendixRecord): AppendixResponseDto {
     return Object.assign(new AppendixResponseDto(), {
       id: appendix.id,
+      archivedAt: appendix.archivedAt ?? null,
+      closedAt: appendix.closedAt ?? null,
+      closureReason: appendix.closureReason ?? null,
+      expiryDate: appendix.contract?.expiryDate ?? null,
+      parentArchivedAt: appendix.contract?.archivedAt ?? null,
       contractId: appendix.contractId,
       code: appendix.code,
       title: appendix.title,

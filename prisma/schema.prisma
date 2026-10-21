@@ -22,6 +22,7 @@ enum ContractStatus {
   ACTIVE
   EXPIRED
   CANCELLED
+  REJECTED
   ARCHIVED
 
   @@map("contract_status")
@@ -34,6 +35,7 @@ enum AppendixStatus {
   ACTIVE
   EXPIRED
   CANCELLED
+  REJECTED
   ARCHIVED
 
   @@map("appendix_status")
@@ -45,6 +47,7 @@ enum SignerStatus {
   SIGNED
   DECLINED
   EXPIRED
+  CANCELLED
 
   @@map("signer_status")
 }
@@ -178,6 +181,9 @@ model Contract {
   signingVersionId     String?              @unique @map("signing_version_id") @db.Uuid
   effectiveDate        DateTime?            @map("effective_date") @db.Date
   expiryDate           DateTime?            @map("expiry_date") @db.Date
+  archivedAt           DateTime?            @map("archived_at") @db.Timestamptz(6)
+  closedAt             DateTime?            @map("closed_at") @db.Timestamptz(6)
+  closureReason        String?              @map("closure_reason") @db.VarChar(1000)
   extractedData        Json?                @map("extracted_data") @db.JsonB
   finalizationStatus   FinalizationStatus   @default(NOT_STARTED) @map("finalization_status")
   finalizationAttempts Int                  @default(0) @map("finalization_attempts")
@@ -197,6 +203,8 @@ model Contract {
   @@index([createdBy])
   @@index([partnerId])
   @@index([status])
+  @@index([archivedAt])
+  @@index([expiryDate, status])
   @@map("contracts")
 }
 
@@ -234,6 +242,9 @@ model Appendix {
   fileHash             String               @map("file_hash") @db.VarChar(66)
   filePublicId         String?              @map("file_public_id") @db.VarChar(500)
   effectiveDate        DateTime?            @map("effective_date") @db.Date
+  archivedAt           DateTime?            @map("archived_at") @db.Timestamptz(6)
+  closedAt             DateTime?            @map("closed_at") @db.Timestamptz(6)
+  closureReason        String?              @map("closure_reason") @db.VarChar(1000)
   finalizationStatus   FinalizationStatus   @default(NOT_STARTED) @map("finalization_status")
   finalizationAttempts Int                  @default(0) @map("finalization_attempts")
   finalizationError    String?              @map("finalization_error") @db.Text
@@ -249,6 +260,7 @@ model Appendix {
   finalArtifact        FinalSignedArtifact?
 
   @@unique([contractId, code])
+  @@index([archivedAt])
   @@index([contractId])
   @@index([fileHash])
   @@map("appendices")
@@ -277,6 +289,8 @@ model ContractSigner {
   documentViewedAt           DateTime?                @map("document_viewed_at") @db.Timestamptz(6)
   viewedDocumentHash         String?                  @map("viewed_document_hash") @db.VarChar(66)
   signedAt                   DateTime?                @map("signed_at") @db.Timestamptz(6)
+  declinedAt                 DateTime?                @map("declined_at") @db.Timestamptz(6)
+  declineReason              String?                  @map("decline_reason") @db.VarChar(1000)
   createdAt                  DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt                  DateTime                 @updatedAt @map("updated_at") @db.Timestamptz(6)
   contract                   Contract                 @relation(fields: [contractId], references: [id], onDelete: Cascade)

@@ -2,6 +2,8 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { InvitationDeliveryStatus, SignerStatus } from '../../../generated/prisma/enums.js';
 
 export interface SignerRecord {
+  declinedAt?: Date | null;
+  declineReason?: string | null;
   id: string;
   contractId: string;
   appendixId: string | null;
@@ -23,6 +25,10 @@ export interface SignerRecord {
 }
 
 export class SignerResponseDto {
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  declinedAt!: Date | null;
+  @ApiPropertyOptional({ nullable: true })
+  declineReason!: string | null;
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -80,13 +86,15 @@ export class SignerResponseDto {
   static fromRecord(signer: SignerRecord): SignerResponseDto {
     const status =
       !signer.userId &&
-      signer.status === SignerStatus.PENDING &&
+      (signer.status === SignerStatus.PENDING || signer.status === SignerStatus.OTP_VERIFIED) &&
       signer.invitationExpiresAt &&
       signer.invitationExpiresAt <= new Date()
         ? SignerStatus.EXPIRED
         : signer.status;
     return Object.assign(new SignerResponseDto(), {
       id: signer.id,
+      declinedAt: signer.declinedAt ?? null,
+      declineReason: signer.declineReason ?? null,
       contractId: signer.contractId,
       appendixId: signer.appendixId,
       userId: signer.userId,
@@ -143,6 +151,12 @@ export class SigningDocumentResponseDto {
 }
 
 export class SigningAssignmentResponseDto extends SignerResponseDto {
+  @ApiProperty()
+  canViewDocument!: boolean;
+  @ApiPropertyOptional({ nullable: true })
+  documentStatus!: string | null;
+  @ApiPropertyOptional({ nullable: true })
+  closureReason!: string | null;
   @ApiPropertyOptional({ type: SigningDocumentResponseDto, nullable: true })
   document!: SigningDocumentResponseDto | null;
 
@@ -152,9 +166,16 @@ export class SigningAssignmentResponseDto extends SignerResponseDto {
   canSign!: boolean;
 
   @ApiProperty({
-    enum: ['CONFIGURED', 'OPEN', 'SIGNED', 'DECLINED', 'EXPIRED', 'UNAVAILABLE'],
+    enum: ['CONFIGURED', 'OPEN', 'SIGNED', 'DECLINED', 'EXPIRED', 'CANCELLED', 'UNAVAILABLE'],
   })
-  assignmentState!: 'CONFIGURED' | 'OPEN' | 'SIGNED' | 'DECLINED' | 'EXPIRED' | 'UNAVAILABLE';
+  assignmentState!:
+    | 'CONFIGURED'
+    | 'OPEN'
+    | 'SIGNED'
+    | 'DECLINED'
+    | 'EXPIRED'
+    | 'CANCELLED'
+    | 'UNAVAILABLE';
 
   @ApiPropertyOptional({ nullable: true })
   canSignReason!: string | null;

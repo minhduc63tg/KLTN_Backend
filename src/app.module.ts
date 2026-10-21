@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { DocumentLifecycleModule } from './modules/document-lifecycle/document-lifecycle.module.js';
 import { ConfigModule } from '@nestjs/config';
 import { validateEnvironment } from './config/env.validation.js';
 import { PrismaModule } from './database/prisma.module.js';
@@ -33,6 +34,7 @@ import { AuditLogsModule } from './modules/audit-logs/audit-logs.module.js';
     QrModule,
     AiModule,
     AuditLogsModule,
+    DocumentLifecycleModule,
   ],
 })
 export class AppModule {}

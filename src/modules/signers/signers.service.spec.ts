@@ -45,6 +45,8 @@ describe('SignersService', () => {
       },
       contractSigner: {
         count: signerCount,
+        findUnique: signerFindUnique,
+        findUniqueOrThrow: signerFindUnique,
         create: signerCreate,
         deleteMany: signerDeleteMany,
         findMany: signerFindMany,
@@ -84,6 +86,7 @@ describe('SignersService', () => {
     get: jest.fn((key: string, fallback: unknown) => configuration[key] ?? fallback),
   } as unknown as ConfigService;
   const jwtService = {
+    verifyAsync: jest.fn(),
     signAsync: jest.fn(async () => 'scoped-guest-token'),
     decode: jest.fn(() => ({ exp: Math.floor(Date.now() / 1000) + 600 })),
   } as unknown as JwtService;
@@ -285,6 +288,7 @@ describe('SignersService', () => {
       contract: {
         status: ContractStatus.DRAFT,
         signingVersionId: null,
+        archivedAt: null,
         signingVersion: null,
       },
       appendix: null,
@@ -324,6 +328,7 @@ describe('SignersService', () => {
         createdBy: ownerId,
         status: ContractStatus.DRAFT,
         signingVersionId: null,
+        archivedAt: null,
       },
       data: {
         status: ContractStatus.PENDING_SIGNATURE,
@@ -392,13 +397,9 @@ describe('SignersService', () => {
         id: contractId,
         createdBy: ownerId,
         status: {
-          in: [
-            ContractStatus.DRAFT,
-            ContractStatus.SIGNED,
-            ContractStatus.ACTIVE,
-            ContractStatus.EXPIRED,
-          ],
+          in: [ContractStatus.DRAFT, ContractStatus.SIGNED, ContractStatus.ACTIVE],
         },
+        archivedAt: null,
       },
       data: { updatedAt: expect.any(Date) },
     });
@@ -406,14 +407,10 @@ describe('SignersService', () => {
       where: {
         id: appendixId,
         status: AppendixStatus.DRAFT,
+        archivedAt: null,
         contract: {
           status: {
-            in: [
-              ContractStatus.DRAFT,
-              ContractStatus.SIGNED,
-              ContractStatus.ACTIVE,
-              ContractStatus.EXPIRED,
-            ],
+            in: [ContractStatus.DRAFT, ContractStatus.SIGNED, ContractStatus.ACTIVE],
           },
         },
       },
@@ -444,7 +441,7 @@ describe('SignersService', () => {
     const result = await service.requestGuestOtp({
       invitationToken: 'x'.repeat(43),
     });
-    const storedData = signerUpdate.mock.calls[0]?.[0] as {
+    const storedData = signerUpdateMany.mock.calls[0]?.[0] as {
       data: { otpHash: string };
     };
 
@@ -641,6 +638,154 @@ describe('SignersService', () => {
       }),
     });
     expect(deleteSignatureImage).toHaveBeenCalledWith('KLTN/signatures/unacknowledged');
+  });
+
+  it('records a registered decline, ends the request and never generates a final PDF', async () => {
+    const row = {
+      ...baseSigner,
+      userId: ownerId,
+      contract: { status: ContractStatus.PARTIALLY_SIGNED, signingVersionId: versionId },
+      appendix: null,
+    };
+    signerFindUnique
+      .mockResolvedValueOnce(row)
+      .mockResolvedValueOnce({
+        ...row,
+        status: SignerStatus.DECLINED,
+        declinedAt: new Date(),
+        declineReason: 'Nội dung cần điều chỉnh',
+      });
+    const result = await service.declineAsRegistered(signerId, ownerId, 'Nội dung cần điều chỉnh');
+    expect(result.status).toBe('DECLINED');
+    expect(signerUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'DECLINED',
+          declinedAt: expect.any(Date),
+          declineReason: 'Nội dung cần điều chỉnh',
+        }),
+      }),
+    );
+    expect(contractUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'REJECTED' }) }),
+    );
+    expect(signerUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { not: signerId },
+          status: { in: ['PENDING', 'OTP_VERIFIED', 'EXPIRED'] },
+        }),
+        data: expect.objectContaining({ status: 'CANCELLED' }),
+      }),
+    );
+    expect(ensureForTarget).not.toHaveBeenCalled();
+  });
+
+  it('does not let the owner decline on behalf of a different assigned signer', async () => {
+    signerFindUnique.mockResolvedValue({ ...baseSigner, userId: 'another-user' });
+    await expect(
+      service.declineAsRegistered(signerId, ownerId, 'Nội dung cần điều chỉnh'),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(signerUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not allow declining an existing signature', async () => {
+    signerFindUnique.mockResolvedValue({
+      ...baseSigner,
+      userId: ownerId,
+      status: SignerStatus.SIGNED,
+      contract: { status: ContractStatus.PARTIALLY_SIGNED, signingVersionId: versionId },
+      appendix: null,
+    });
+    await expect(
+      service.declineAsRegistered(signerId, ownerId, 'Nội dung cần điều chỉnh'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(contractUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('requires a verified guest token for the exact signer and document', async () => {
+    jest
+      .mocked(jwtService.verifyAsync)
+      .mockResolvedValueOnce({
+        sub: 'wrong-signer',
+        signerId: 'wrong-signer',
+        contractId,
+        appendixId: null,
+        tokenType: 'guest-signing',
+        scope: 'document:sign',
+      });
+    await expect(
+      service.declineAsGuest(signerId, 'guest-token', 'Nội dung cần điều chỉnh'),
+    ).rejects.toMatchObject({ response: { code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID' } });
+    expect(signerUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('records a guest decline only after OTP and cancels only the appendix request', async () => {
+    jest
+      .mocked(jwtService.verifyAsync)
+      .mockResolvedValueOnce({
+        sub: signerId,
+        signerId,
+        contractId,
+        appendixId,
+        tokenType: 'guest-signing',
+        scope: 'document:sign',
+      });
+    const row = {
+      ...baseSigner,
+      appendixId,
+      status: SignerStatus.OTP_VERIFIED,
+      contract: { status: ContractStatus.SIGNED, signingVersionId: versionId },
+      appendix: { status: AppendixStatus.PENDING_SIGNATURE },
+    };
+    signerFindUnique
+      .mockResolvedValueOnce(row)
+      .mockResolvedValueOnce({ ...row, status: SignerStatus.DECLINED });
+    await service.declineAsGuest(signerId, 'guest-token', 'Nội dung cần điều chỉnh');
+    expect(appendixUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: 'REJECTED' }) }),
+    );
+    expect(contractUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('does not restore a cancelled guest assignment when an OTP request finishes late', async () => {
+    signerFindUnique.mockResolvedValue({
+      ...baseSigner,
+      invitationTokenHash: 'a'.repeat(64),
+      invitationExpiresAt: new Date(Date.now() + 60_000),
+      otpLastSentAt: null,
+      contract: { status: ContractStatus.PENDING_SIGNATURE, signingVersionId: versionId },
+      appendix: null,
+    });
+    signerUpdateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.requestGuestOtp({ invitationToken: 'x'.repeat(43) }),
+    ).rejects.toMatchObject({ response: { code: 'SIGNING_STATE_CHANGED' } });
+    expect(sendGuestOtp).not.toHaveBeenCalled();
+  });
+
+  it('blocks starting a contract request past its expiry date', async () => {
+    contractFindFirst.mockResolvedValue({
+      id: contractId,
+      status: ContractStatus.DRAFT,
+      expiryDate: new Date('2020-01-01'),
+    });
+    await expect(
+      service.startContractSigning(contractId, ownerId, versionId),
+    ).rejects.toMatchObject({ response: { code: 'DOCUMENT_EXPIRED' } });
+    expect(contractUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('blocks appendix signing before the parent contract is fully signed', async () => {
+    appendixFindFirst.mockResolvedValue({
+      contractId,
+      status: AppendixStatus.DRAFT,
+      contract: { status: ContractStatus.DRAFT },
+    });
+    await expect(service.startAppendixSigning(appendixId, ownerId)).rejects.toMatchObject({
+      response: { code: 'APPENDIX_PARENT_NOT_SIGNED' },
+    });
+    expect(appendixUpdateMany).not.toHaveBeenCalled();
   });
 
   it('persists immutable evidence and finalizes after the last registered signature', async () => {

@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
+import { assertNotArchived } from '../document-lifecycle/lifecycle-policy.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { AppendixStatus } from '../../generated/prisma/enums.js';
 import { APPENDIX_MANAGEABLE_CONTRACT_STATUSES } from '../contracts/contract-appendix-policy.js';
@@ -25,6 +26,10 @@ const appendixSelect = {
   code: true,
   title: true,
   status: true,
+  archivedAt: true,
+  closedAt: true,
+  closureReason: true,
+  contract: { select: { expiryDate: true, archivedAt: true } },
   fileUrl: true,
   fileHash: true,
   filePublicId: true,
@@ -58,38 +63,55 @@ export class AppendicesService {
     const uploaded = await this.cloudinaryService.uploadAppendix(file);
 
     try {
-      const appendix = await this.prisma.$transaction(async (transaction) => {
-        const created = await transaction.appendix.create({
-          data: {
-            contractId,
-            createdBy,
-            code: dto.code.trim().toUpperCase(),
-            title: dto.title.trim(),
-            fileUrl: uploaded.secure_url,
-            fileHash,
-            filePublicId: uploaded.public_id,
-            ...(dto.effectiveDate
-              ? { effectiveDate: new Date(`${dto.effectiveDate}T00:00:00.000Z`) }
-              : {}),
-          },
-          select: appendixSelect,
-        });
-        await transaction.auditLog.create({
-          data: {
-            entityType: 'APPENDIX',
-            entityId: created.id,
-            action: 'APPENDIX_CREATED',
-            actorId: createdBy,
-            actorType: 'USER',
-            metadata: {
-              contractId,
-              code: created.code,
-              fileHash: created.fileHash,
+      const appendix = await this.prisma.$transaction(
+        async (transaction) => {
+          const parent = await transaction.contract.updateMany({
+            where: {
+              id: contractId,
+              createdBy,
+              archivedAt: null,
+              status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] },
             },
-          },
-        });
-        return created;
-      });
+            data: { updatedAt: new Date() },
+          });
+          if (parent.count !== 1)
+            throw new ConflictException({
+              message: 'The parent contract changed or was archived.',
+              code: 'CONTRACT_APPENDICES_NOT_EDITABLE',
+            });
+          const created = await transaction.appendix.create({
+            data: {
+              contractId,
+              createdBy,
+              code: dto.code.trim().toUpperCase(),
+              title: dto.title.trim(),
+              fileUrl: uploaded.secure_url,
+              fileHash,
+              filePublicId: uploaded.public_id,
+              ...(dto.effectiveDate
+                ? { effectiveDate: new Date(`${dto.effectiveDate}T00:00:00.000Z`) }
+                : {}),
+            },
+            select: appendixSelect,
+          });
+          await transaction.auditLog.create({
+            data: {
+              entityType: 'APPENDIX',
+              entityId: created.id,
+              action: 'APPENDIX_CREATED',
+              actorId: createdBy,
+              actorType: 'USER',
+              metadata: {
+                contractId,
+                code: created.code,
+                fileHash: created.fileHash,
+              },
+            },
+          });
+          return created;
+        },
+        { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
+      );
       return AppendixResponseDto.fromRecord(appendix);
     } catch (error) {
       await this.deleteUploadedDocument(uploaded.public_id);
@@ -106,6 +128,11 @@ export class AppendicesService {
     const search = query.search?.trim();
     const where = {
       contractId,
+      ...(query.archive === 'all' || query.status === AppendixStatus.ARCHIVED
+        ? {}
+        : query.archive === 'archived'
+          ? { AND: [{ OR: [{ archivedAt: { not: null } }, { status: AppendixStatus.ARCHIVED }] }] }
+          : { archivedAt: null, status: { not: AppendixStatus.ARCHIVED } }),
       ...(query.status ? { status: query.status } : {}),
       ...(search
         ? {
@@ -153,6 +180,7 @@ export class AppendicesService {
       });
     }
     const existing = await this.findOwnedRecord(id, createdBy);
+    assertNotArchived(existing.archivedAt);
     if (existing.status !== AppendixStatus.DRAFT) {
       throw new ConflictException({
         message: 'Only draft appendices can be changed.',
@@ -220,6 +248,7 @@ export class AppendicesService {
 
   async remove(id: string, createdBy: string): Promise<void> {
     const existing = await this.findOwnedRecord(id, createdBy);
+    assertNotArchived(existing.archivedAt);
     if (existing.status !== AppendixStatus.DRAFT) {
       throw new ConflictException({
         message: 'Only draft appendices can be deleted.',
@@ -279,6 +308,7 @@ export class AppendicesService {
         id: contractId,
         createdBy,
         status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] },
+        archivedAt: null,
       },
       data: { updatedAt: new Date() },
     });
@@ -295,6 +325,7 @@ export class AppendicesService {
         id,
         contractId,
         status: AppendixStatus.DRAFT,
+        archivedAt: null,
       },
       data: { updatedAt: new Date() },
     });

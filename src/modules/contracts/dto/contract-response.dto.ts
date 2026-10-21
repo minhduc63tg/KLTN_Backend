@@ -8,6 +8,9 @@ interface ContractPartnerRecord {
 }
 
 export interface ContractRecord {
+  archivedAt?: Date | null;
+  closedAt?: Date | null;
+  closureReason?: string | null;
   id: string;
   code: string;
   title: string;
@@ -39,6 +42,12 @@ export class ContractPartnerDto {
 }
 
 export class ContractResponseDto {
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  archivedAt!: Date | null;
+  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  closedAt!: Date | null;
+  @ApiPropertyOptional({ nullable: true })
+  closureReason!: string | null;
   @ApiProperty({ format: 'uuid' })
   id!: string;
 
@@ -96,6 +105,9 @@ export class ContractResponseDto {
   static fromRecord(contract: ContractRecord): ContractResponseDto {
     return Object.assign(new ContractResponseDto(), {
       id: contract.id,
+      archivedAt: contract.archivedAt ?? null,
+      closedAt: contract.closedAt ?? null,
+      closureReason: contract.closureReason ?? null,
       code: contract.code,
       title: contract.title,
       status: contract.status,

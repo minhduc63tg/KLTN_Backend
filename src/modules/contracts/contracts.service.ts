@@ -21,12 +21,16 @@ import { ContractVersionResponseDto } from './dto/contract-version-response.dto.
 import type { ListContractsQueryDto } from './dto/list-contracts-query.dto.js';
 import type { UpdateContractDto } from './dto/update-contract.dto.js';
 import { canManageAppendicesForContract } from './contract-appendix-policy.js';
+import { assertNotArchived } from '../document-lifecycle/lifecycle-policy.js';
 
 const contractListSelect = {
   id: true,
   code: true,
   title: true,
   status: true,
+  archivedAt: true,
+  closedAt: true,
+  closureReason: true,
   partnerId: true,
   createdBy: true,
   signingVersionId: true,
@@ -118,6 +122,11 @@ export class ContractsService {
     const search = query.search?.trim();
     const where = {
       createdBy,
+      ...(query.archive === 'all' || query.status === ContractStatus.ARCHIVED
+        ? {}
+        : query.archive === 'archived'
+          ? { AND: [{ OR: [{ archivedAt: { not: null } }, { status: ContractStatus.ARCHIVED }] }] }
+          : { archivedAt: null, status: { not: ContractStatus.ARCHIVED } }),
       ...(query.status ? { status: query.status } : {}),
       ...(query.partnerId ? { partnerId: query.partnerId } : {}),
       ...(search
@@ -166,7 +175,7 @@ export class ContractsService {
       });
     }
     const existing = await this.findOwnedRecord(id, createdBy);
-    this.assertDraft(existing.status);
+    this.assertDraft(existing.status, existing.archivedAt);
     if (dto.partnerId) {
       await this.partnersService.assertOwned(dto.partnerId, createdBy);
     }
@@ -182,7 +191,7 @@ export class ContractsService {
       .$transaction(
         async (transaction) => {
           const changed = await transaction.contract.updateMany({
-            where: { id, createdBy, status: ContractStatus.DRAFT },
+            where: { id, createdBy, status: ContractStatus.DRAFT, archivedAt: null },
             data: {
               ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
               ...(dto.partnerId !== undefined ? { partnerId: dto.partnerId } : {}),
@@ -215,12 +224,12 @@ export class ContractsService {
 
   async remove(id: string, createdBy: string): Promise<void> {
     const existing = await this.findOwnedRecord(id, createdBy);
-    this.assertDraft(existing.status);
+    this.assertDraft(existing.status, existing.archivedAt);
     await this.prisma
       .$transaction(
         async (transaction) => {
           const deleted = await transaction.contract.deleteMany({
-            where: { id, createdBy, status: ContractStatus.DRAFT },
+            where: { id, createdBy, status: ContractStatus.DRAFT, archivedAt: null },
           });
           if (deleted.count !== 1) this.assertDraft(ContractStatus.PENDING_SIGNATURE);
           await transaction.auditLog.create({
@@ -246,7 +255,7 @@ export class ContractsService {
     dto: CreateContractVersionDto,
   ): Promise<ContractVersionResponseDto> {
     const contract = await this.findOwnedRecord(contractId, createdBy);
-    this.assertDraft(contract.status);
+    this.assertDraft(contract.status, contract.archivedAt);
     this.hashingService.assertSupportedDocument(file.buffer);
     const fileHash = this.hashingService.hashBuffer(file.buffer);
     const uploaded = await this.cloudinaryService.uploadContractVersion(file);
@@ -257,7 +266,12 @@ export class ContractsService {
           const version = await this.prisma.$transaction(
             async (transaction) => {
               const locked = await transaction.contract.updateMany({
-                where: { id: contractId, createdBy, status: ContractStatus.DRAFT },
+                where: {
+                  id: contractId,
+                  createdBy,
+                  status: ContractStatus.DRAFT,
+                  archivedAt: null,
+                },
                 data: { updatedAt: new Date() },
               });
               if (locked.count !== 1) this.assertDraft(ContractStatus.PENDING_SIGNATURE);
@@ -362,11 +376,12 @@ export class ContractsService {
 
   async assertOwnedDraft(id: string, createdBy: string): Promise<void> {
     const contract = await this.findOwnedRecord(id, createdBy);
-    this.assertDraft(contract.status);
+    this.assertDraft(contract.status, contract.archivedAt);
   }
 
   async assertOwnedAppendicesEditable(id: string, createdBy: string): Promise<void> {
     const contract = await this.findOwnedRecord(id, createdBy);
+    assertNotArchived(contract.archivedAt);
     if (!canManageAppendicesForContract(contract.status)) {
       throw new ConflictException({
         message:
@@ -390,7 +405,8 @@ export class ContractsService {
     return contract as ContractRecord;
   }
 
-  private assertDraft(status: ContractStatus): void {
+  private assertDraft(status: ContractStatus, archivedAt?: Date | null): void {
+    assertNotArchived(archivedAt);
     if (status !== ContractStatus.DRAFT) {
       throw new ConflictException({
         message: 'Only draft contracts can be changed or deleted.',

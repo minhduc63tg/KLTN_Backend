@@ -80,6 +80,18 @@ describe('AiExtractionService', () => {
     gemini as never,
   );
 
+  it('does not call AI for an archived draft', async () => {
+    contractVersionFindFirst.mockResolvedValueOnce({
+      id: versionId,
+      contractId,
+      contract: { status: ContractStatus.DRAFT, archivedAt: new Date() },
+    });
+    await expect(
+      service.extractContractVersion(contractId, versionId, ownerId),
+    ).rejects.toMatchObject({ response: { code: 'DOCUMENT_ARCHIVED' } });
+    expect(extractDocument).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     contractVersionFindFirst.mockResolvedValue({
@@ -118,7 +130,7 @@ describe('AiExtractionService', () => {
           contractId,
           fileHash,
           extractionRevision: 0,
-          contract: { createdBy: ownerId, status: ContractStatus.DRAFT },
+          contract: { createdBy: ownerId, status: ContractStatus.DRAFT, archivedAt: null },
         }),
         data: {
           extractedData: expect.objectContaining({

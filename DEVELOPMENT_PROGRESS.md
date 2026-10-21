@@ -2,6 +2,20 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-21 - Document Lifecycle Authentication Dependency Fix
+
+- Registered Passport's JWT options and the JWT guard within `DocumentLifecycleModule`, fixing startup failure when resolving `AuthModuleOptions`.
+- Added a feature-module dependency graph regression test and HTTP tests using the real guard with a test-only JWT strategy. Anonymous and invalid-token requests remain blocked; authenticated requests preserve identity and cancellation validation.
+- Verification: all 28 backend suites / 228 tests passed; strict typecheck and production build passed. No database migration, environment change or blockchain deployment is required.
+
+## 2026-10-19 — Signing Decisions and Document Lifecycle
+
+- Added authenticated/scoped-guest declines and owner cancellation of incomplete signing requests with shared reasons, retained signatures and transactional audit logs.
+- Added independent archive/restore flags, working/archive/all list scopes, immutable archived draft guards, and prevention of archiving open signing workflows.
+- Added Vietnam-date effective/expiry reconciliation, restart catch-up and expiry checks in signing/OTP paths. Appendix validity/expiry follows its parent; signing requires a fully signed non-expired parent.
+- Applied additive migration `20261019020000_document_lifecycle` and regenerated Prisma client. No mobile, Amoy environment or smart-contract changes.
+- Domain and manual verification guide: `../NGHIEP_VU_VONG_DOI_HO_SO.md`.
+
 ## 2026-10-19 — Amoy Preparation and Historical Anchor Recovery
 
 - Prepared Polygon Amoy (80002) configuration and guarded Hardhat deployment/readiness scripts; live deployment awaits a dedicated funded testnet wallet. The current backend `.env` is unchanged.

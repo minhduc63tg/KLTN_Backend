@@ -23,6 +23,10 @@ import {
 import type { Request } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
+  GuestDeclineDto,
+  SigningDecisionDto,
+} from '../document-lifecycle/dto/lifecycle-action.dto.js';
+import {
   ApiBearerAuth,
   ApiBody,
   ApiConsumes,
@@ -235,6 +239,17 @@ export class SignersController {
     });
   }
 
+  @Post(':id/decline')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: SignerResponseDto })
+  decline(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SigningDecisionDto,
+  ): Promise<SignerResponseDto> {
+    return this.signersService.declineAsRegistered(id, user.id, dto.reason);
+  }
+
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({
@@ -253,6 +268,16 @@ export class SignersController {
 @Controller('guest-signing')
 export class GuestSigningController {
   constructor(private readonly signersService: SignersService) {}
+
+  @Post('signers/:id/decline')
+  @HttpCode(HttpStatus.OK)
+  @ApiOkResponse({ type: SignerResponseDto })
+  decline(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() dto: GuestDeclineDto,
+  ): Promise<SignerResponseDto> {
+    return this.signersService.declineAsGuest(id, dto.guestSigningToken, dto.reason);
+  }
 
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)

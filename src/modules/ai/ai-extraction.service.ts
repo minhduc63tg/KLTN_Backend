@@ -7,6 +7,7 @@ import {
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { PrismaService } from '../../database/prisma.service.js';
+import { assertNotArchived } from '../document-lifecycle/lifecycle-policy.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { ContractStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
@@ -30,6 +31,7 @@ const contractVersionForExtractionSelect = {
     select: {
       id: true,
       status: true,
+      archivedAt: true,
     },
   },
 } as const;
@@ -69,6 +71,7 @@ export class AiExtractionService {
         code: 'CONTRACT_NOT_EDITABLE',
       });
     }
+    assertNotArchived(version.contract.archivedAt);
 
     if (!refresh) {
       const cached = this.readMatchingStoredExtraction(
@@ -128,6 +131,7 @@ export class AiExtractionService {
           contract: {
             createdBy: ownerId,
             status: ContractStatus.DRAFT,
+            archivedAt: null,
           },
         },
         data: {
