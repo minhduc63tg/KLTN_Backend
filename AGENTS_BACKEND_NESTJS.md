@@ -71,7 +71,6 @@ src/modules/
 ├── ai/
 ├── qr/
 ├── notifications/
-├── reminders/
 ├── reports/
 ├── blockchain/
 ├── audit-logs/
@@ -387,49 +386,16 @@ Do not issue a normal full USER access token to guest signers.
 
 ---
 
-## 7. Reminder Design
+## 7. Signing Reminders and Notification Delivery
 
-Use table name:
+Implementation update, 2026-10-21: signing reminders are part of `NotificationsModule`; do not introduce a second reminder queue or restore the old `Reminder` model.
 
-```text
-REMINDERS
-```
-
-Suggested fields:
-
-```text
-REMINDERS
-- id uuid PK
-- contract_id uuid NOT NULL FK -> CONTRACTS.id
-- type reminder_type NOT NULL
-- status reminder_status NOT NULL
-- scheduled_at timestamptz NOT NULL
-- sent_at timestamptz NULL
-- attempt_count int NOT NULL DEFAULT 0
-- recipient_email varchar NOT NULL
-```
-
-Recommended index:
-
-```text
-(status, scheduled_at)
-```
-
-This supports scheduler queries for pending reminders.
-
-Suggested enums:
-
-```text
-ReminderType:
-- SIGNING
-- CONTRACT_EXPIRY
-
-ReminderStatus:
-- PENDING
-- SENT
-- FAILED
-- CANCELLED
-```
+- `Notification` / `notifications` is the source of truth for both the account inbox and the email outbox. Types are `SIGNING_REMINDER`, `SIGNING_COMPLETED` and `DOCUMENT_EXPIRED`.
+- Contract, appendix and signer references identify the exact document scope. Guest recipients may have no account (`userId = null`).
+- `ContractSigner.lastReminderAt` enforces the shared 24-hour manual/automatic reminder cooldown.
+- `NotificationEvent` records processed audit events; unique deduplication keys prevent duplicate event notifications. Delivery leases, provider idempotency keys and bounded retry tracking belong to `Notification`.
+- `ReminderStatus` remains the Prisma name for PostgreSQL type `reminder_status`, used by `Notification.status`: `PENDING`, `SENT`, `FAILED`, `CANCELLED`. It is email submission state, separate from `readAt`; `SENT` is not a mailbox delivery/read receipt.
+- Migration `20261021020000_remove_legacy_reminders` removed the unused `reminders` table and `reminder_type` enum. Preserve migration history and use a new migration for subsequent schema changes.
 
 ---
 
@@ -845,7 +811,9 @@ Use versioned REST APIs:
 /api/v1/signers
 /api/v1/ai
 /api/v1/qr
-/api/v1/reminders
+/api/v1/contracts/:id/reminders
+/api/v1/appendices/:id/reminders
+/api/v1/signers/:id/remind
 /api/v1/notifications
 /api/v1/reports
 /api/v1/blockchain

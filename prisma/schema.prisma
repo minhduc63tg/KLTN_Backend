@@ -79,13 +79,7 @@ enum SigningAuthorizationMethod {
   @@map("signing_authorization_method")
 }
 
-enum ReminderType {
-  SIGNING
-  CONTRACT_EXPIRY
-
-  @@map("reminder_type")
-}
-
+/// Notification email delivery state; independent of whether the web notification was read.
 enum ReminderStatus {
   PENDING
   SENT
@@ -198,7 +192,6 @@ model Contract {
   versions             ContractVersion[]    @relation("ContractVersions")
   appendices           Appendix[]
   signers              ContractSigner[]
-  reminders            Reminder[]
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
   notifications        Notification[]
@@ -355,22 +348,6 @@ model FinalSignedArtifact {
   @@index([fileHash])
   @@index([evidenceHash])
   @@map("final_signed_artifacts")
-}
-
-model Reminder {
-  id             String         @id @default(uuid()) @db.Uuid
-  contractId     String         @map("contract_id") @db.Uuid
-  type           ReminderType
-  status         ReminderStatus @default(PENDING)
-  scheduledAt    DateTime       @map("scheduled_at") @db.Timestamptz(6)
-  sentAt         DateTime?      @map("sent_at") @db.Timestamptz(6)
-  attemptCount   Int            @default(0) @map("attempt_count")
-  recipientEmail String         @map("recipient_email") @db.VarChar(320)
-  contract       Contract       @relation(fields: [contractId], references: [id], onDelete: Cascade)
-
-  @@index([contractId])
-  @@index([status, scheduledAt])
-  @@map("reminders")
 }
 
 model AuditLog {

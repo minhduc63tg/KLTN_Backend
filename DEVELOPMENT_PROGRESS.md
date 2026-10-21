@@ -2,6 +2,14 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-21 - Remove the Unused Legacy Reminder Queue
+
+- Removed `Reminder`, `Contract.reminders` and `ReminderType` from Prisma schema and regenerated the client. Kept `Notification`, its web/API reminder flows and `ReminderStatus` (`reminder_status`) unchanged.
+- Applied forward-only migration `20261021020000_remove_legacy_reminders` to the configured database. The migration locks and requires the legacy table to be empty, uses a transaction and never uses cascading drops; historical migrations are untouched.
+- Exercised the migration against isolated temporary PostgreSQL objects: an empty table is removed; populated tables and dependent views block removal without discarding records. All temporary test objects were rolled back.
+- Post-deployment checks confirmed removal of the old table/type and preservation of both existing notifications, the notification delivery enum and signer cooldown column. No emails, uploads, blockchain calls or other document mutations were triggered.
+- Validation: 35 suites / 306 tests, strict backend typecheck, production build and Prisma validation passed.
+
 ## 2026-10-21 - Signing Reminders, Notifications and Password Recovery
 
 - Validation: 34 suites / 299 tests passed; strict typecheck, production build and Prisma validation passed. Module-level HTTP tests use the real JWT guard; no external emails are sent by tests.
