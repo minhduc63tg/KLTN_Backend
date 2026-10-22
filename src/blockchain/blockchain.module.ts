@@ -7,12 +7,21 @@ import { AnchoringService } from './anchoring.service.js';
 import { BlockchainController } from './blockchain.controller.js';
 import { VerificationService } from './verification.service.js';
 import { AnchoringReconciliationService } from './anchoring-reconciliation.service.js';
+import { AnchorSubmissionService } from './anchor-submission.service.js';
+import { AnchorOperationsService } from './anchor-operations.service.js';
+import { AnchorOperationsController } from './anchor-operations.controller.js';
+import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
+import { RolesGuard } from '../common/guards/roles.guard.js';
 
 @Module({
   imports: [PassportModule.register({ defaultStrategy: 'jwt' }), HashingModule],
-  controllers: [BlockchainController],
+  controllers: [BlockchainController, AnchorOperationsController],
   providers: [
     BlockchainService,
+    AnchorSubmissionService,
+    AnchorOperationsService,
+    JwtAuthGuard,
+    RolesGuard,
     MerkleService,
     AnchoringService,
     AnchoringReconciliationService,

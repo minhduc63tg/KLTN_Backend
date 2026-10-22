@@ -273,6 +273,15 @@ export class VerificationService {
     missingAnchorMessage: string,
     missingAnchorCode: string,
   ): Promise<AnchorIntegrityResult> {
+    try {
+      await this.blockchainService.refreshRuntimeIdentity();
+    } catch {
+      throw new ServiceUnavailableException({
+        code: 'BLOCKCHAIN_VERIFICATION_UNAVAILABLE',
+        message:
+          'Blockchain identity is temporarily unavailable. No integrity verdict was inferred.',
+      });
+    }
     const identity = this.blockchainService.getConfiguredIdentity();
     const select = {
       leafHash: true,
@@ -283,6 +292,7 @@ export class VerificationService {
           merkleRoot: true,
           txHash: true,
           chainId: true,
+          chainInstanceId: true,
           contractAddress: true,
           deploymentId: true,
           networkKey: true,
@@ -296,6 +306,7 @@ export class VerificationService {
         ...targetWhere,
         batch: {
           status: AnchorStatus.CONFIRMED,
+          ...(identity.chainId === 31337n ? { chainInstanceId: identity.chainInstanceId } : {}),
           ...(identity.chainId !== null ? { chainId: identity.chainId } : {}),
           ...(identity.contractAddress
             ? {
@@ -349,6 +360,7 @@ export class VerificationService {
       } else {
         onChainBatch = await this.blockchainService.getAnchoredBatch(anchorItem.batch.txHash, {
           chainId: anchorItem.batch.chainId,
+          chainInstanceId: anchorItem.batch.chainInstanceId ?? null,
           contractAddress: anchorItem.batch.contractAddress,
           requiredConfirmations: anchorItem.batch.requiredConfirmations,
         });

@@ -19,16 +19,25 @@ describe('AnchoringReconciliationService', () => {
   const findAnchorTransactionByMerkleRoot = jest.fn();
   const isCurrentDeployment = jest.fn();
   const isTransactionMissing = jest.fn();
+  const getWalletTransactionCount = jest.fn();
+  const findMinedTransactionByNonce = jest.fn();
+  const broadcastSignedTransaction = jest.fn();
+  const findUnique = jest.fn();
+  const getConfiguredIdentity = jest.fn();
   const prisma = {
-    anchorBatch: { findMany, updateMany },
+    anchorBatch: { findMany, updateMany, findUnique },
   } as unknown as PrismaService;
   const blockchainService = {
     isConfigured: () => true,
+    refreshRuntimeIdentity: async () => undefined,
     observeAnchorTransaction,
     findAnchorTransactionByMerkleRoot,
-    getConfiguredIdentity: () => ({ chainId: 80002n, contractAddress }),
+    getConfiguredIdentity,
     isCurrentDeployment,
     isTransactionMissing,
+    getWalletTransactionCount,
+    findMinedTransactionByNonce,
+    broadcastSignedTransaction,
   } as unknown as BlockchainService;
   const config = {
     BLOCKCHAIN_RECONCILIATION_ENABLED: true,
@@ -48,23 +57,59 @@ describe('AnchoringReconciliationService', () => {
     merkleRoot,
     txHash,
     chainId: 80002n,
+    chainInstanceId: null,
     contractAddress,
     executorAddress,
     requiredConfirmations: 3,
     reconciliationAttempts: 0,
     createdAt: new Date('2026-09-15T01:00:00.000Z'),
+    lastCheckedAt: null,
+    transactionHistory: [],
+    missingChecks: 0,
+    rebroadcastAttempts: 0,
+    walletNonce: 9n,
   };
 
   beforeEach(() => {
     jest.clearAllMocks();
     isCurrentDeployment.mockReturnValue(true);
+    getConfiguredIdentity.mockReturnValue({
+      chainId: 80002n,
+      contractAddress,
+      chainInstanceId: null,
+    });
     isTransactionMissing.mockResolvedValue(false);
     jest.useFakeTimers().setSystemTime(now);
     findMany.mockResolvedValue([batch]);
     updateMany.mockResolvedValue({ count: 1 });
+    getWalletTransactionCount.mockResolvedValue(9n);
+    findMinedTransactionByNonce.mockResolvedValue(null);
+    broadcastSignedTransaction.mockResolvedValue(undefined);
+    findUnique.mockResolvedValue(batch);
   });
 
   afterEach(() => jest.useRealTimers());
+
+  it('loads only the current local instance, never the old or unidentified replay journal', async () => {
+    const instance = `0x${'f'.repeat(64)}`;
+    getConfiguredIdentity.mockReturnValue({
+      chainId: 31337n,
+      contractAddress,
+      chainInstanceId: instance,
+    });
+    findMany.mockResolvedValue([]);
+    await service.reconcileDueBatches();
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            expect.objectContaining({ chainId: 31337n, chainInstanceId: instance }),
+          ]),
+        }),
+      }),
+    );
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
 
   it('does not reconcile or mutate a batch from another deployment', async () => {
     isCurrentDeployment.mockReturnValue(false);
@@ -73,7 +118,7 @@ describe('AnchoringReconciliationService', () => {
     expect(observeAnchorTransaction).not.toHaveBeenCalled();
   });
 
-  it('releases a dropped transaction after timeout but preserves the original tx hash', async () => {
+  it('does not release a missing transaction on the first RPC observation', async () => {
     observeAnchorTransaction.mockResolvedValue({
       state: 'PENDING',
       confirmations: 0,
@@ -84,8 +129,8 @@ describe('AnchoringReconciliationService', () => {
     expect(updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
-          status: AnchorStatus.FAILED,
-          failureCode: 'ANCHOR_TRANSACTION_NOT_FOUND',
+          missingChecks: 1,
+          failureCode: 'ANCHOR_TRANSACTION_MISSING',
         }),
       }),
     );
@@ -130,6 +175,7 @@ describe('AnchoringReconciliationService', () => {
 
     expect(observeAnchorTransaction).toHaveBeenCalledWith(txHash, {
       chainId: 80002n,
+      chainInstanceId: null,
       contractAddress,
       executorAddress,
       merkleRoot,
@@ -236,7 +282,7 @@ describe('AnchoringReconciliationService', () => {
           nextCheckAt: new Date(now.getTime() + 10_000),
           processingToken: null,
           processingLockedUntil: null,
-          errorMessage: 'RPC unavailable',
+          errorMessage: expect.stringContaining('Blockchain RPC check failed'),
         }),
       }),
     );
@@ -267,7 +313,7 @@ describe('AnchoringReconciliationService', () => {
           observedConfirmations: 1,
           nextCheckAt: new Date(now.getTime() + 10_000),
           processingToken: null,
-          errorMessage: null,
+          failureCode: 'ANCHOR_PENDING_TOO_LONG',
         }),
       }),
     );
@@ -281,7 +327,7 @@ describe('AnchoringReconciliationService', () => {
   it('marks reverted or integrity-invalid transactions failed without retrying', async () => {
     observeAnchorTransaction.mockResolvedValue({
       state: 'FAILED',
-      confirmations: 1,
+      confirmations: 3,
       blockNumber: 42n,
       blockHash,
       gasUsed: 12345n,
@@ -314,7 +360,7 @@ describe('AnchoringReconciliationService', () => {
           nextCheckAt: new Date(now.getTime() + 10_000),
           processingToken: null,
           processingLockedUntil: null,
-          errorMessage: 'RPC unavailable',
+          errorMessage: expect.stringContaining('Blockchain RPC check failed'),
         }),
       }),
     );
@@ -326,5 +372,145 @@ describe('AnchoringReconciliationService', () => {
     await expect(service.reconcileDueBatches()).resolves.toBe(0);
     expect(observeAnchorTransaction).not.toHaveBeenCalled();
     expect(updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  function missingBatch(extra = {}) {
+    const record = { ...batch, missingChecks: 2, signedTransaction: '0x1234', ...extra };
+    findMany.mockResolvedValue([record]);
+    findUnique.mockResolvedValue(record);
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'PENDING',
+      confirmations: 0,
+      anchoredBatch: null,
+    });
+    isTransactionMissing.mockResolvedValue(true);
+    return record;
+  }
+
+  it('resends exactly the saved transaction after repeated missing checks', async () => {
+    missingBatch();
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).toHaveBeenCalledWith('0x1234', txHash, null);
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { rebroadcastAttempts: { increment: 1 }, lastBroadcastAttemptAt: now },
+      }),
+    );
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ failureCode: 'ANCHOR_REBROADCAST' }),
+      }),
+    );
+  });
+
+  it('does not rebroadcast after the retry budget is exhausted', async () => {
+    missingBatch({ rebroadcastAttempts: 3 });
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ failureCode: 'ANCHOR_MANUAL_REVIEW_REQUIRED' }),
+      }),
+    );
+  });
+
+  it('adopts a mined replacement hash but does not accept its evidence yet', async () => {
+    missingBatch();
+    const replacement = `0x${'d'.repeat(64)}`;
+    getWalletTransactionCount.mockResolvedValue(10n);
+    findMinedTransactionByNonce.mockResolvedValue(replacement);
+    await service.reconcileDueBatches();
+    expect(findMinedTransactionByNonce).toHaveBeenCalledWith(executorAddress, 9n);
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          txHash: replacement,
+          signedTransaction: null,
+          failureCode: 'ANCHOR_TRANSACTION_REPLACED',
+          transactionHistory: [expect.objectContaining({ txHash, replacementTxHash: replacement })],
+        }),
+      }),
+    );
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not release or resend when a consumed nonce cannot be resolved', async () => {
+    missingBatch();
+    getWalletTransactionCount.mockResolvedValue(10n);
+    await service.reconcileDueBatches();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ failureCode: 'ANCHOR_NONCE_CONSUMED_UNKNOWN' }),
+      }),
+    );
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('manual check never broadcasts, even when a same-hash retry would be eligible', async () => {
+    missingBatch();
+    await service.checkNow(batchId);
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('requires missing observations and retry budget for manual rebroadcast', async () => {
+    missingBatch({ missingChecks: 0 });
+    await expect(service.checkNow(batchId, true)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ANCHOR_REBROADCAST_NOT_ALLOWED' }),
+    });
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('demotes a confirmed batch after lost canonical evidence, preserving history', async () => {
+    missingBatch({ status: AnchorStatus.CONFIRMED, blockHash, confirmedAt: now });
+    await service.reconcileDueBatches();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: AnchorStatus.SUBMITTED,
+          confirmedAt: null,
+          failureCode: 'ANCHOR_REORG_DETECTED',
+          reorgCount: { increment: 1 },
+          transactionHistory: [expect.objectContaining({ kind: 'REORG', txHash, blockHash })],
+        }),
+      }),
+    );
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            expect.objectContaining({
+              OR: expect.arrayContaining([
+                expect.objectContaining({
+                  status: AnchorStatus.CONFIRMED,
+                  monitorUntil: { gt: now },
+                }),
+              ]),
+            }),
+          ]),
+        }),
+      }),
+    );
+  });
+
+  it('does not demote confirmations solely because RPC is unavailable', async () => {
+    findMany.mockResolvedValue([{ ...batch, status: AnchorStatus.CONFIRMED }]);
+    observeAnchorTransaction.mockRejectedValue(new Error('RPC unavailable'));
+    await service.reconcileDueBatches();
+    const update = updateMany.mock.calls.at(-1)?.[0] as { data: Record<string, unknown> };
+    expect(update.data).not.toHaveProperty('status');
+  });
+
+  it('does not make an under-confirmed replacement failure terminal', async () => {
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'FAILED',
+      confirmations: 1,
+      anchoredBatch: null,
+      failureCode: 'ANCHOR_EVENT_NOT_FOUND',
+    });
+    await service.reconcileDueBatches();
+    expect(
+      (updateMany.mock.calls.at(-1)?.[0] as { data: Record<string, unknown> }).data,
+    ).not.toHaveProperty('status');
   });
 });

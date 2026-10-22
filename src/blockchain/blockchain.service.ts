@@ -23,6 +23,7 @@ export interface AnchoredBatchOnChain {
 export interface BlockchainDeploymentMetadata {
   networkKey: string;
   chainId: bigint;
+  chainInstanceId: string | null;
   contractAddress: string;
   deploymentId: string;
   executorAddress: string;
@@ -35,6 +36,12 @@ export interface BroadcastAnchorResult extends BlockchainDeploymentMetadata {
   broadcastAt: Date;
 }
 
+export interface PreparedAnchorTransaction extends BlockchainDeploymentMetadata {
+  txHash: string;
+  walletNonce: bigint;
+  signedTransaction: string;
+}
+
 export interface RecoveredAnchorTransaction extends BroadcastAnchorResult {
   blockNumber: bigint;
   blockHash: string;
@@ -44,6 +51,7 @@ export interface RecoveredAnchorTransaction extends BroadcastAnchorResult {
 
 export interface AnchorTransactionExpectation {
   chainId: bigint | null;
+  chainInstanceId?: string | null;
   contractAddress: string | null;
   executorAddress: string | null;
   merkleRoot: string;
@@ -74,6 +82,8 @@ export class BlockchainService {
   private readonly expectedChainId: bigint | null;
   private readonly requiredConfirmations: number;
   private readonly logBlockRange: number;
+  private chainInstanceId: string | null = null;
+  private observedChainId: bigint | null = null;
 
   constructor(private readonly configService: ConfigService) {
     const rpcUrl = configService.get<string>('BLOCKCHAIN_RPC_URL')?.trim();
@@ -115,11 +125,7 @@ export class BlockchainService {
       }
     }
     this.contractAddress = ethers.getAddress(contractAddress);
-    this.contract = new ethers.Contract(
-      this.contractAddress,
-      REGISTRY_ABI,
-      new ethers.NonceManager(this.wallet),
-    );
+    this.contract = new ethers.Contract(this.contractAddress, REGISTRY_ABI, this.provider);
   }
 
   isConfigured(): boolean {
@@ -128,7 +134,8 @@ export class BlockchainService {
 
   getConfiguredIdentity() {
     return {
-      chainId: this.expectedChainId,
+      chainId: this.expectedChainId ?? this.observedChainId,
+      chainInstanceId: this.chainInstanceId ?? null,
       contractAddress: this.contractAddress,
       networkKey: this.networkKey,
       deploymentId: this.deploymentId,
@@ -140,14 +147,17 @@ export class BlockchainService {
     contractAddress?: string | null;
     deploymentId?: string | null;
     networkKey?: string | null;
+    chainInstanceId?: string | null;
   }): boolean {
     if (!this.isConfigured()) return false;
+    if (identity.chainId == null || !identity.contractAddress) return false;
+    const currentChain = this.expectedChainId ?? this.observedChainId;
     if (
-      identity.chainId != null &&
-      this.expectedChainId !== null &&
-      identity.chainId !== this.expectedChainId
+      currentChain === 31337n &&
+      (!this.chainInstanceId || identity.chainInstanceId !== this.chainInstanceId)
     )
       return false;
+    if (currentChain !== null && identity.chainId !== currentChain) return false;
     if (
       identity.contractAddress &&
       identity.contractAddress.toLowerCase() !== this.contractAddress!.toLowerCase()
@@ -173,9 +183,35 @@ export class BlockchainService {
       });
     }
 
+    let instanceId: string | null = null;
+    if (network.chainId === 31337n) {
+      try {
+        const metadata: unknown = await this.provider!.send('hardhat_metadata', []);
+        if (
+          !metadata ||
+          typeof metadata !== 'object' ||
+          !('instanceId' in metadata) ||
+          typeof metadata.instanceId !== 'string' ||
+          !BYTES32_PATTERN.test(metadata.instanceId) ||
+          !('chainId' in metadata) ||
+          BigInt(String(metadata.chainId)) !== network.chainId
+        )
+          throw new Error('Invalid local node identity.');
+        instanceId = metadata.instanceId.toLowerCase();
+      } catch {
+        throw new ServiceUnavailableException({
+          code: 'BLOCKCHAIN_LOCAL_INSTANCE_UNAVAILABLE',
+          message:
+            'Unable to read the Hardhat node instance. Local nonce allocation and broadcast are paused.',
+        });
+      }
+    }
+    this.observedChainId = network.chainId;
+    this.chainInstanceId = instanceId;
     return {
       networkKey: this.networkKey,
       chainId: network.chainId,
+      chainInstanceId: instanceId,
       contractAddress: this.contractAddress!,
       deploymentId: this.deploymentId,
       executorAddress: this.wallet!.address,
@@ -183,7 +219,22 @@ export class BlockchainService {
     };
   }
 
-  async broadcastAnchorBatch(merkleRoot: string): Promise<BroadcastAnchorResult> {
+  async refreshRuntimeIdentity(): Promise<void> {
+    if (this.isConfigured()) await this.getDeploymentMetadata();
+  }
+
+  async getWalletTransactionCount(tag: 'pending' | 'latest', executor?: string): Promise<bigint> {
+    await this.getDeploymentMetadata();
+    // Bypass ethers' short-lived request cache while allocating nonces under the DB lock.
+    return BigInt(
+      await this.provider!.send('eth_getTransactionCount', [executor ?? this.wallet!.address, tag]),
+    );
+  }
+
+  async prepareAnchorTransaction(
+    merkleRoot: string,
+    nonce: bigint,
+  ): Promise<PreparedAnchorTransaction> {
     if (!BYTES32_PATTERN.test(merkleRoot)) {
       throw new Error('The Merkle root must be a bytes32 value.');
     }
@@ -201,19 +252,84 @@ export class BlockchainService {
         code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
       });
     }
-    const transaction = (await this.contract!.anchorBatch(
-      merkleRoot,
-    )) as ethers.ContractTransactionResponse;
-    if (!TRANSACTION_HASH_PATTERN.test(transaction.hash)) {
-      throw new Error('The blockchain RPC returned an invalid transaction hash.');
-    }
-
+    if (nonce > BigInt(Number.MAX_SAFE_INTEGER))
+      throw new Error('Wallet nonce exceeds the safe range.');
+    const transaction = await this.wallet!.populateTransaction({
+      to: this.contractAddress!,
+      data: this.registryInterface.encodeFunctionData('anchorBatch', [merkleRoot]),
+      nonce: Number(nonce),
+    });
+    const signedTransaction = await this.wallet!.signTransaction(transaction);
     return {
       ...deployment,
-      txHash: transaction.hash,
-      walletNonce: BigInt(transaction.nonce),
-      broadcastAt: new Date(),
+      txHash: ethers.keccak256(signedTransaction),
+      walletNonce: nonce,
+      signedTransaction,
     };
+  }
+
+  async broadcastSignedTransaction(
+    payload: string,
+    expectedHash: string,
+    chainInstanceId?: string | null,
+  ): Promise<void> {
+    const deployment = await this.getDeploymentMetadata();
+    if (
+      deployment.chainId === 31337n &&
+      (!chainInstanceId || chainInstanceId !== deployment.chainInstanceId)
+    )
+      throw new ServiceUnavailableException({
+        code: 'BLOCKCHAIN_LOCAL_INSTANCE_CHANGED',
+        message:
+          'This transaction belongs to an old or unidentified local node. It will not be replayed on the current instance.',
+      });
+    const transaction = ethers.Transaction.from(payload);
+    if (
+      transaction.hash !== expectedHash ||
+      transaction.chainId !== deployment.chainId ||
+      transaction.from?.toLowerCase() !== deployment.executorAddress.toLowerCase() ||
+      transaction.to?.toLowerCase() !== deployment.contractAddress.toLowerCase()
+    ) {
+      throw new Error(
+        'The durable transaction does not match the configured deployment or wallet.',
+      );
+    }
+    await this.provider!.broadcastTransaction(payload);
+  }
+
+  async findMinedTransactionByNonce(executor: string, nonce: bigint): Promise<string | null> {
+    await this.getDeploymentMetadata();
+    const latest = await this.provider!.getBlockNumber();
+    const depth = this.configService.get<number>('BLOCKCHAIN_REPLACEMENT_SCAN_BLOCKS') ?? 128;
+    const deadline = Date.now() + 20_000;
+    for (let height = latest; height >= Math.max(0, latest - depth + 1); height--) {
+      if (Date.now() >= deadline) return null;
+      const block = await this.provider!.getBlock(height, true);
+      if (!block) throw new Error('A block is unavailable during replacement lookup.');
+      // Some RPCs ignore includeTransactions; getTransaction is the safe fallback.
+      for (const hash of block.transactions) {
+        if (Date.now() >= deadline) return null;
+        let tx: ethers.TransactionResponse | null = null;
+        try {
+          tx = block.getPrefetchedTransaction(hash);
+        } catch {
+          /* RPC did not prefetch */
+        }
+        tx ??= await this.provider!.getTransaction(hash);
+        if (tx && tx.from.toLowerCase() === executor.toLowerCase() && BigInt(tx.nonce) === nonce) {
+          const receipt = await this.provider!.getTransactionReceipt(tx.hash);
+          if (!receipt || !(await this.isCanonicalReceipt(receipt))) return null;
+          return tx.hash;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async isCanonicalReceipt(receipt: ethers.TransactionReceipt): Promise<boolean> {
+    const canonical = await this.provider!.getBlock(receipt.blockNumber);
+    if (!canonical) throw new Error('The canonical receipt block is unavailable.');
+    return canonical.hash?.toLowerCase() === receipt.blockHash.toLowerCase();
   }
 
   async findAnchorTransactionByMerkleRoot(
@@ -281,6 +397,17 @@ export class BlockchainService {
     expectation: AnchorTransactionExpectation,
   ): Promise<AnchorTransactionObservation> {
     this.assertConfigured();
+    if ('chainInstanceId' in expectation) {
+      const deployment = await this.getDeploymentMetadata();
+      if (
+        deployment.chainId === 31337n &&
+        expectation.chainInstanceId !== deployment.chainInstanceId
+      )
+        throw new BlockchainEvidenceError(
+          'DEPLOYMENT_MISMATCH',
+          'The anchor belongs to another or unidentified local node instance.',
+        );
+    }
     if (!TRANSACTION_HASH_PATTERN.test(txHash)) {
       return this.failedObservation('ANCHOR_TX_HASH_INVALID', 'The transaction hash is invalid.');
     }
@@ -294,6 +421,7 @@ export class BlockchainService {
 
     const receipt = await this.provider!.getTransactionReceipt(txHash);
     if (!receipt) return this.pendingObservation();
+    if (!(await this.isCanonicalReceipt(receipt))) return this.pendingObservation();
 
     const latestBlock = await this.provider!.getBlockNumber();
     const confirmations = Math.max(0, latestBlock - receipt.blockNumber + 1);
@@ -318,6 +446,9 @@ export class BlockchainService {
     try {
       anchoredBatch = await this.readAnchoredBatch(receipt, contractAddress);
     } catch (error) {
+      // Failure to read storage is not proof that storage is incorrect. Let the
+      // worker retry RPC errors; only explicit evidence mismatches are terminal.
+      if (!(error instanceof BlockchainEvidenceError)) throw error;
       return {
         state: 'FAILED',
         ...receiptFields,
@@ -370,13 +501,24 @@ export class BlockchainService {
     txHash: string,
     identity?: {
       chainId: bigint | null;
+      chainInstanceId?: string | null;
       contractAddress: string | null;
       requiredConfirmations?: number;
     },
   ): Promise<AnchoredBatchOnChain | null> {
     this.assertConfigured();
     if (!TRANSACTION_HASH_PATTERN.test(txHash)) return null;
-    await this.getDeploymentMetadata();
+    const deployment = await this.getDeploymentMetadata();
+    if (
+      deployment.chainId === 31337n &&
+      identity &&
+      'chainInstanceId' in identity &&
+      identity.chainInstanceId !== deployment.chainInstanceId
+    )
+      throw new BlockchainEvidenceError(
+        'DEPLOYMENT_MISMATCH',
+        'The anchor belongs to another or unidentified local node instance.',
+      );
 
     if (identity?.chainId !== null && identity?.chainId !== undefined) {
       const network = await this.provider!.getNetwork();
@@ -390,6 +532,11 @@ export class BlockchainService {
 
     const receipt = await this.provider!.getTransactionReceipt(txHash);
     if (!receipt) return null;
+    if (!(await this.isCanonicalReceipt(receipt)))
+      throw new BlockchainEvidenceError(
+        'PENDING_CONFIRMATIONS',
+        'The receipt block is no longer canonical.',
+      );
     if (receipt.status !== 1)
       throw new BlockchainEvidenceError('TRANSACTION_REVERTED', 'The anchor transaction reverted.');
     if (identity?.requiredConfirmations) {

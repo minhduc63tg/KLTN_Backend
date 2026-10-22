@@ -1,5 +1,6 @@
 export type BlockchainEvidenceFailure =
   | 'NETWORK_MISMATCH'
+  | 'DEPLOYMENT_MISMATCH'
   | 'TRANSACTION_REVERTED'
   | 'PENDING_CONFIRMATIONS'
   | 'EVIDENCE_MISMATCH';

@@ -18,6 +18,7 @@ import {
 } from './dto/anchor-batch-response.dto.js';
 import { BlockchainService, type BlockchainDeploymentMetadata } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
+import { AnchorSubmissionService } from './anchor-submission.service.js';
 
 const ACTIVE_ANCHOR_STATUSES: AnchorStatus[] = [
   AnchorStatus.PENDING,
@@ -39,7 +40,7 @@ const ANCHORABLE_APPENDIX_STATUSES = new Set<AppendixStatus>([
   AppendixStatus.ARCHIVED,
 ]);
 
-const anchorBatchSelect = {
+export const anchorBatchSelect = {
   id: true,
   merkleRoot: true,
   txHash: true,
@@ -50,10 +51,18 @@ const anchorBatchSelect = {
   blockNumber: true,
   networkKey: true,
   chainId: true,
+  chainInstanceId: true,
   contractAddress: true,
   deploymentId: true,
   executorAddress: true,
   walletNonce: true,
+  transactionHistory: true,
+  missingChecks: true,
+  rebroadcastAttempts: true,
+  lastBroadcastAttemptAt: true,
+  monitorUntil: true,
+  lastReorgAt: true,
+  reorgCount: true,
   onChainBatchId: true,
   requiredConfirmations: true,
   observedConfirmations: true,
@@ -80,6 +89,7 @@ export class AnchoringService {
     private readonly prisma: PrismaService,
     private readonly merkleService: MerkleService,
     private readonly blockchainService: BlockchainService,
+    private readonly submissionService: AnchorSubmissionService,
   ) {}
 
   async anchorContract(contractId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
@@ -126,6 +136,11 @@ export class AnchoringService {
         code: 'ANCHOR_BATCH_NOT_FOUND',
       });
     }
+    try {
+      await this.blockchainService.refreshRuntimeIdentity();
+    } catch {
+      /* History remains readable while RPC is unavailable. */
+    }
     const sourceItem = ownedItem.batch.items.find(
       (item) => item.contractVersionId || item.appendixId,
     );
@@ -147,9 +162,22 @@ export class AnchoringService {
 
   async releaseMissingAnchor(batchId: string, ownerId: string): Promise<AnchorBatchResponseDto> {
     const batch = await this.getOwnedBatch(batchId, ownerId);
-    if (batch.status !== AnchorStatus.CONFIRMED || !batch.txHash || !batch.isCurrentDeployment) {
+    // A local Hardhat reset may already have been detected by the monitor. Keep
+    // explicit owner recovery available without unlocking public-chain reorgs.
+    const localResetCandidate =
+      batch.status === AnchorStatus.SUBMITTED &&
+      batch.chainId === '31337' &&
+      batch.reorgCount > 0 &&
+      batch.missingChecks >= 3;
+    if (
+      batch.chainId !== '31337' ||
+      (batch.status !== AnchorStatus.CONFIRMED && !localResetCandidate) ||
+      !batch.txHash ||
+      !batch.isCurrentDeployment
+    ) {
       throw new ConflictException({
-        message: 'Only a confirmed anchor on the current deployment can be checked for recovery.',
+        message:
+          'Only missing local-chain evidence can be explicitly released. Public-chain reorgs and replacements must be reconciled, not released from a single RPC observation.',
         code: 'ANCHOR_RECOVERY_NOT_ALLOWED',
       });
     }
@@ -172,7 +200,12 @@ export class AnchoringService {
       });
     }
     const released = await this.prisma.anchorBatch.updateMany({
-      where: { id: batchId, status: AnchorStatus.CONFIRMED, txHash: batch.txHash },
+      where: {
+        id: batchId,
+        status: batch.status,
+        txHash: batch.txHash,
+        OR: [{ processingLockedUntil: null }, { processingLockedUntil: { lte: new Date() } }],
+      },
       data: {
         status: AnchorStatus.FAILED,
         failureCode: 'ANCHOR_EVIDENCE_MISSING',
@@ -180,6 +213,8 @@ export class AnchoringService {
           'The previously confirmed transaction no longer exists on this network. Historical transaction, proof and confirmation metadata are preserved. The owner may create a new anchor with a new timestamp.',
         lastCheckedAt: new Date(),
         nextCheckAt: null,
+        processingToken: null,
+        processingLockedUntil: null,
       },
     });
     if (released.count !== 1)
@@ -222,6 +257,11 @@ export class AnchoringService {
   }
 
   private async findLatestAnchorItem(where: Prisma.AnchorItemWhereInput) {
+    try {
+      await this.blockchainService.refreshRuntimeIdentity();
+    } catch {
+      /* Fall back to stored history. */
+    }
     const identity = this.blockchainService.getConfiguredIdentity();
     const scoped = Boolean(identity.contractAddress || identity.chainId !== null);
     const item = await this.prisma.anchorItem.findFirst({
@@ -230,6 +270,9 @@ export class AnchoringService {
         ...(scoped
           ? {
               batch: {
+                ...(identity.chainId === 31337n
+                  ? { chainInstanceId: identity.chainInstanceId }
+                  : {}),
                 ...(identity.chainId !== null ? { chainId: identity.chainId } : {}),
                 ...(identity.contractAddress
                   ? {
@@ -255,70 +298,14 @@ export class AnchoringService {
   }
 
   private async submitReservation(reservation: AnchorReservation): Promise<AnchorBatchResponseDto> {
-    let blockchainResult: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>;
-    try {
-      blockchainResult = await this.blockchainService.broadcastAnchorBatch(
-        reservation.batch.merkleRoot!,
-      );
-    } catch (error) {
-      await this.markBatchFailed(reservation.batch.id, 'BLOCKCHAIN_BROADCAST_FAILED', error);
-      if (error instanceof ServiceUnavailableException) throw error;
-      throw new ServiceUnavailableException({
-        message: 'The blockchain transaction could not be broadcast.',
-        code: 'BLOCKCHAIN_BROADCAST_FAILED',
-      });
-    }
-
-    try {
-      const submittedBatch = await this.persistBroadcastResult(
-        reservation.batch.id,
-        blockchainResult,
-      );
-      return {
-        ...AnchorBatchResponseDto.fromRecord(submittedBatch, reservation.target),
-        isCurrentDeployment: true,
-      };
-    } catch {
-      // Never mark this reservation FAILED: the transaction has already been broadcast.
-      throw new ServiceUnavailableException({
-        message: 'The transaction was broadcast but its hash could not be persisted.',
-        code: 'ANCHOR_SUBMISSION_PERSIST_FAILED',
-      });
-    }
-  }
-
-  private async persistBroadcastResult(
-    batchId: string,
-    result: Awaited<ReturnType<BlockchainService['broadcastAnchorBatch']>>,
-  ): Promise<Prisma.AnchorBatchGetPayload<{ select: typeof anchorBatchSelect }>> {
-    let lastError: unknown;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        return await this.prisma.anchorBatch.update({
-          where: { id: batchId },
-          data: {
-            status: AnchorStatus.SUBMITTED,
-            txHash: result.txHash,
-            networkKey: result.networkKey,
-            chainId: result.chainId,
-            contractAddress: result.contractAddress,
-            deploymentId: result.deploymentId,
-            executorAddress: result.executorAddress,
-            walletNonce: result.walletNonce,
-            requiredConfirmations: result.requiredConfirmations,
-            broadcastAt: result.broadcastAt,
-            submittedAt: result.broadcastAt,
-            nextCheckAt: result.broadcastAt,
-            failureCode: null,
-            errorMessage: null,
-          },
-          select: anchorBatchSelect,
-        });
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError;
+    const record = await this.submissionService.submit(
+      reservation.batch.id,
+      reservation.batch.merkleRoot!,
+    );
+    return {
+      ...AnchorBatchResponseDto.fromRecord(record, reservation.target),
+      isCurrentDeployment: true,
+    };
   }
 
   private async reserveFrozenSigningVersion(
@@ -597,6 +584,13 @@ export class AnchoringService {
   private activeDeploymentFilter(
     deployment: BlockchainDeploymentMetadata,
   ): Prisma.AnchorBatchWhereInput {
+    if (deployment.chainId === 31337n)
+      return {
+        status: { in: ACTIVE_ANCHOR_STATUSES },
+        chainId: deployment.chainId,
+        chainInstanceId: deployment.chainInstanceId,
+        contractAddress: { equals: deployment.contractAddress, mode: 'insensitive' },
+      };
     return {
       status: { in: ACTIVE_ANCHOR_STATUSES },
       OR: [
@@ -614,36 +608,11 @@ export class AnchoringService {
     return {
       networkKey: deployment.networkKey,
       chainId: deployment.chainId,
+      chainInstanceId: deployment.chainInstanceId,
       contractAddress: deployment.contractAddress,
       deploymentId: deployment.deploymentId,
       executorAddress: deployment.executorAddress,
       requiredConfirmations: deployment.requiredConfirmations,
     };
-  }
-
-  private getErrorMessage(error: unknown): string {
-    const message = error instanceof Error ? error.message : 'Blockchain transaction failed';
-    return message.slice(0, 2_000);
-  }
-
-  private async markBatchFailed(
-    batchId: string,
-    failureCode: string,
-    error: unknown,
-  ): Promise<void> {
-    try {
-      await this.prisma.anchorBatch.update({
-        where: { id: batchId },
-        data: {
-          status: AnchorStatus.FAILED,
-          failureCode,
-          errorMessage: this.getErrorMessage(error),
-          nextCheckAt: null,
-        },
-        select: anchorBatchSelect,
-      });
-    } catch {
-      // Preserve the submission failure as the primary error.
-    }
   }
 }

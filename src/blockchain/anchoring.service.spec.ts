@@ -10,6 +10,7 @@ import {
 import { AnchoringService } from './anchoring.service.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
+import { AnchorSubmissionService } from './anchor-submission.service.js';
 
 describe('AnchoringService', () => {
   const contractId = '8f631b66-c782-45c4-9740-b3efbf24a663';
@@ -88,7 +89,9 @@ describe('AnchoringService', () => {
     getAnchoredBatch,
     isTransactionMissing,
   } as unknown as BlockchainService;
-  const service = new AnchoringService(prisma, new MerkleService(), blockchainService);
+  const service = new AnchoringService(prisma, new MerkleService(), blockchainService, {
+    submit: broadcastAnchorBatch,
+  } as unknown as AnchorSubmissionService);
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -119,6 +122,10 @@ describe('AnchoringService', () => {
       }),
     );
     broadcastAnchorBatch.mockResolvedValue({
+      ...pendingBatch,
+      status: AnchorStatus.SUBMITTED,
+      submittedAt: now,
+      nextCheckAt: now,
       txHash,
       walletNonce: 9n,
       chainId: 80002n,
@@ -140,6 +147,7 @@ describe('AnchoringService', () => {
       batch: {
         ...pendingBatch,
         ...deployment,
+        chainId: 31337n,
         txHash,
         status: AnchorStatus.CONFIRMED,
         items: [
@@ -173,6 +181,29 @@ describe('AnchoringService', () => {
     );
   });
 
+  it('scopes local duplicate protection to the current run, not legacy reservations from old nodes', async () => {
+    const local = { ...deployment, chainId: 31337n, chainInstanceId: `0x${'f'.repeat(64)}` };
+    getDeploymentMetadata.mockResolvedValueOnce(local);
+    await service.anchorContract(contractId, ownerId);
+    expect(anchorItemFindFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          batch: {
+            status: { in: [AnchorStatus.PENDING, AnchorStatus.SUBMITTED, AnchorStatus.CONFIRMED] },
+            chainId: 31337n,
+            chainInstanceId: local.chainInstanceId,
+            contractAddress: { equals: local.contractAddress, mode: 'insensitive' },
+          },
+        }),
+      }),
+    );
+    expect(anchorBatchCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ chainInstanceId: local.chainInstanceId }),
+      }),
+    );
+  });
+
   it('releases lost evidence only after checking both receipt and transaction, preserving history', async () => {
     anchorItemFindFirst.mockResolvedValue(ownedConfirmedBatch());
     await service.releaseMissingAnchor(batchId, ownerId);
@@ -185,6 +216,29 @@ describe('AnchoringService', () => {
     expect(update.data).not.toHaveProperty('txHash');
     expect(update.data).not.toHaveProperty('confirmedAt');
     expect(broadcastAnchorBatch).not.toHaveBeenCalled();
+  });
+
+  it('preserves explicit local recovery after the monitor demotes a missing confirmation', async () => {
+    const item = ownedConfirmedBatch();
+    anchorItemFindFirst.mockResolvedValue({
+      batch: { ...item.batch, status: AnchorStatus.SUBMITTED, reorgCount: 1, missingChecks: 3 },
+    });
+    await service.releaseMissingAnchor(batchId, ownerId);
+    expect(anchorBatchUpdateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ status: AnchorStatus.SUBMITTED }),
+        data: expect.objectContaining({ status: AnchorStatus.FAILED, processingToken: null }),
+      }),
+    );
+  });
+
+  it('never unlocks public-chain evidence based only on one RPC reporting missing', async () => {
+    const item = ownedConfirmedBatch();
+    anchorItemFindFirst.mockResolvedValue({ batch: { ...item.batch, chainId: 80002n } });
+    await expect(service.releaseMissingAnchor(batchId, ownerId)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'ANCHOR_RECOVERY_NOT_ALLOWED' }),
+    });
+    expect(anchorBatchUpdateMany).not.toHaveBeenCalled();
   });
 
   it('does not release evidence still present on-chain or in the transaction pool', async () => {
@@ -255,20 +309,7 @@ describe('AnchoringService', () => {
       },
       select: expect.any(Object),
     });
-    expect(broadcastAnchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
-    expect(anchorBatchUpdate).toHaveBeenCalledWith({
-      where: { id: batchId },
-      data: expect.objectContaining({
-        status: AnchorStatus.SUBMITTED,
-        txHash,
-        chainId: 80002n,
-        walletNonce: 9n,
-        broadcastAt: now,
-        submittedAt: now,
-        nextCheckAt: now,
-      }),
-      select: expect.any(Object),
-    });
+    expect(broadcastAnchorBatch).toHaveBeenCalledWith(batchId, merkleResult.merkleRoot);
     expect(result).toEqual(
       expect.objectContaining({
         id: batchId,
@@ -378,50 +419,14 @@ describe('AnchoringService', () => {
     expect(broadcastAnchorBatch).not.toHaveBeenCalled();
   });
 
-  it('marks the reserved batch failed when blockchain submission fails', async () => {
-    broadcastAnchorBatch.mockRejectedValue(new Error('RPC unavailable'));
-
+  it('delegates durable submission and does not overwrite its state on error', async () => {
+    broadcastAnchorBatch.mockRejectedValue(
+      new ServiceUnavailableException('Preparation unavailable'),
+    );
     await expect(service.anchorContract(contractId, ownerId)).rejects.toBeInstanceOf(
       ServiceUnavailableException,
     );
-    expect(anchorBatchUpdate).toHaveBeenLastCalledWith({
-      where: { id: batchId },
-      data: {
-        status: AnchorStatus.FAILED,
-        failureCode: 'BLOCKCHAIN_BROADCAST_FAILED',
-        errorMessage: 'RPC unavailable',
-        nextCheckAt: null,
-      },
-      select: expect.any(Object),
-    });
-  });
-
-  it('does not mark a broadcast transaction failed when txHash persistence fails', async () => {
-    anchorBatchUpdate.mockRejectedValue(new Error('Database unavailable'));
-
-    await expect(service.anchorContract(contractId, ownerId)).rejects.toMatchObject({
-      response: expect.objectContaining({
-        code: 'ANCHOR_SUBMISSION_PERSIST_FAILED',
-      }),
-    });
-    expect(broadcastAnchorBatch).toHaveBeenCalledTimes(1);
-    expect(anchorBatchUpdate).toHaveBeenCalledTimes(3);
-    expect(anchorBatchUpdate).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({ status: AnchorStatus.FAILED }),
-      }),
-    );
-  });
-
-  it('retries an idempotent txHash persistence update after a transient database error', async () => {
-    anchorBatchUpdate.mockRejectedValueOnce(new Error('Temporary database outage'));
-
-    const result = await service.anchorContract(contractId, ownerId);
-
-    expect(result.status).toBe(AnchorStatus.SUBMITTED);
-    expect(result.txHash).toBe(txHash);
-    expect(anchorBatchUpdate).toHaveBeenCalledTimes(2);
-    expect(broadcastAnchorBatch).toHaveBeenCalledTimes(1);
+    expect(anchorBatchUpdate).not.toHaveBeenCalled();
   });
 
   it('anchors the appendix source and canonical final artifact in one batch', async () => {
@@ -472,7 +477,7 @@ describe('AnchoringService', () => {
       },
       select: expect.any(Object),
     });
-    expect(broadcastAnchorBatch).toHaveBeenCalledWith(merkleResult.merkleRoot);
+    expect(broadcastAnchorBatch).toHaveBeenCalledWith(batchId, merkleResult.merkleRoot);
     expect(result).toEqual(
       expect.objectContaining({
         targetType: 'APPENDIX',

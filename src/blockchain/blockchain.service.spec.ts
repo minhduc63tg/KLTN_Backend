@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { ethers } from 'ethers';
 import { BlockchainService } from './blockchain.service.js';
 
 describe('BlockchainService', () => {
@@ -20,6 +21,9 @@ describe('BlockchainService', () => {
   const parseLog = jest.fn();
   const getBatch = jest.fn();
   const anchorBatch = jest.fn();
+  const populateTransaction = jest.fn();
+  const signTransaction = jest.fn();
+  const send = jest.fn();
   const wait = jest.fn();
   const service = Object.create(BlockchainService.prototype) as BlockchainService;
 
@@ -35,12 +39,14 @@ describe('BlockchainService', () => {
           getNetwork,
           getCode,
           getBalance,
+          send,
         },
       },
-      wallet: { value: { address: executor } },
+      wallet: { value: { address: executor, populateTransaction, signTransaction } },
       contract: { value: { anchorBatch, getBatch, getBatchCount } },
       contractAddress: { value: contractAddress },
-      registryInterface: { value: { getEvent, parseLog } },
+      registryInterface: { value: { getEvent, parseLog, encodeFunctionData: () => '0x1234' } },
+      configService: { value: { get: () => undefined } },
       networkKey: { value: 'polygon-amoy' },
       deploymentId: { value: 'contract-registry-v1' },
       deploymentBlock: { value: 12 },
@@ -59,7 +65,10 @@ describe('BlockchainService', () => {
     getEvent.mockReturnValue({ topicHash: `0x${'d'.repeat(64)}` });
     getLogs.mockResolvedValue([{ transactionHash: txHash, blockNumber: 100 }]);
     getTransaction.mockResolvedValue({ nonce: 9 });
-    getBlock.mockResolvedValue({ timestamp: 1_789_142_400 });
+    getBlock.mockResolvedValue({ hash: blockHash, timestamp: 1_789_142_400 });
+    populateTransaction.mockResolvedValue({ nonce: 9 });
+    signTransaction.mockResolvedValue('0x1234');
+    send.mockResolvedValue('0x9');
     getBlockNumber.mockResolvedValue(102);
     getTransactionReceipt.mockResolvedValue({
       hash: txHash,
@@ -79,7 +88,7 @@ describe('BlockchainService', () => {
 
   it('does not send to a registry address with no deployed code', async () => {
     getCode.mockResolvedValue('0x');
-    await expect(service.broadcastAnchorBatch(merkleRoot)).rejects.toMatchObject({
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'BLOCKCHAIN_REGISTRY_NOT_DEPLOYED' }),
     });
     expect(anchorBatch).not.toHaveBeenCalled();
@@ -87,7 +96,7 @@ describe('BlockchainService', () => {
 
   it('does not send an anchor from a wallet with no gas funds', async () => {
     getBalance.mockResolvedValue(0n);
-    await expect(service.broadcastAnchorBatch(merkleRoot)).rejects.toMatchObject({
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
     });
     expect(anchorBatch).not.toHaveBeenCalled();
@@ -95,7 +104,7 @@ describe('BlockchainService', () => {
 
   it('does not send when the RPC reports a different chain', async () => {
     getNetwork.mockResolvedValue({ chainId: 1n });
-    await expect(service.broadcastAnchorBatch(merkleRoot)).rejects.toMatchObject({
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).rejects.toMatchObject({
       response: expect.objectContaining({ code: 'BLOCKCHAIN_CHAIN_ID_MISMATCH' }),
     });
     expect(anchorBatch).not.toHaveBeenCalled();
@@ -112,14 +121,16 @@ describe('BlockchainService', () => {
     ).rejects.toMatchObject({ code: 'PENDING_CONFIRMATIONS' });
   });
 
-  it('broadcasts and returns txHash/nonce without waiting for a receipt', async () => {
-    const result = await service.broadcastAnchorBatch(merkleRoot);
-
-    expect(anchorBatch).toHaveBeenCalledWith(merkleRoot);
+  it('prepares a signed transaction with explicit nonce and deterministic hash without broadcasting', async () => {
+    const result = await service.prepareAnchorTransaction(merkleRoot, 9n);
+    expect(populateTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ nonce: 9, to: contractAddress }),
+    );
+    expect(anchorBatch).not.toHaveBeenCalled();
     expect(wait).not.toHaveBeenCalled();
     expect(result).toEqual(
       expect.objectContaining({
-        txHash,
+        txHash: ethers.keccak256('0x1234'),
         walletNonce: 9n,
         chainId: 80002n,
         networkKey: 'polygon-amoy',
@@ -133,6 +144,7 @@ describe('BlockchainService', () => {
 
   it('recovers a mined anchor transaction by Merkle root and executor', async () => {
     await expect(service.findAnchorTransactionByMerkleRoot(merkleRoot)).resolves.toEqual({
+      chainInstanceId: null,
       txHash,
       walletNonce: 9n,
       broadcastAt: new Date('2026-09-11T16:00:00.000Z'),
@@ -220,6 +232,19 @@ describe('BlockchainService', () => {
     expect(getBlockNumber).not.toHaveBeenCalled();
   });
 
+  it('does not misclassify a registry storage RPC failure as invalid anchor evidence', async () => {
+    getBatch.mockRejectedValueOnce(new Error('RPC storage read timed out'));
+    await expect(
+      service.observeAnchorTransaction(txHash, {
+        chainId: 80002n,
+        contractAddress,
+        executorAddress: executor,
+        merkleRoot,
+        requiredConfirmations: 1,
+      }),
+    ).rejects.toThrow('RPC storage read timed out');
+  });
+
   it('returns a terminal failure for a reverted transaction', async () => {
     getTransactionReceipt.mockResolvedValue({
       status: 0,
@@ -251,7 +276,12 @@ describe('BlockchainService', () => {
     getTransactionReceipt.mockResolvedValueOnce(null);
     await expect(service.getAnchoredBatch(txHash)).resolves.toBeNull();
 
-    getTransactionReceipt.mockResolvedValueOnce({ status: 0, logs: [] });
+    getTransactionReceipt.mockResolvedValueOnce({
+      status: 0,
+      logs: [],
+      blockNumber: 100,
+      blockHash,
+    });
     await expect(service.getAnchoredBatch(txHash)).rejects.toMatchObject({
       code: 'TRANSACTION_REVERTED',
     });
@@ -259,6 +289,8 @@ describe('BlockchainService', () => {
 
   it('rejects receipts without a ContractRegistry BatchAnchored event', async () => {
     getTransactionReceipt.mockResolvedValue({
+      blockNumber: 100,
+      blockHash,
       status: 1,
       logs: [
         {
@@ -294,5 +326,93 @@ describe('BlockchainService', () => {
         requiredConfirmations: 1,
       }),
     ).rejects.toThrow('this batch belongs to chain 1');
+  });
+
+  it('does not accept a receipt whose block hash is no longer canonical', async () => {
+    getBlock.mockResolvedValue({ hash: `0x${'d'.repeat(64)}` });
+    await expect(
+      service.observeAnchorTransaction(txHash, {
+        chainId: 80002n,
+        contractAddress,
+        executorAddress: executor,
+        merkleRoot,
+        requiredConfirmations: 1,
+      }),
+    ).resolves.toMatchObject({ state: 'PENDING', confirmations: 0 });
+    await expect(service.getAnchoredBatch(txHash)).rejects.toMatchObject({
+      code: 'PENDING_CONFIRMATIONS',
+    });
+  });
+
+  it('treats unavailable canonical blocks as RPC errors, not evidence of failure', async () => {
+    getBlock.mockResolvedValue(null);
+    await expect(service.getAnchoredBatch(txHash)).rejects.toThrow(
+      'canonical receipt block is unavailable',
+    );
+  });
+
+  it('reads nonce without using the short-lived provider transaction-count cache', async () => {
+    await expect(service.getWalletTransactionCount('pending')).resolves.toBe(9n);
+    expect(send).toHaveBeenCalledWith('eth_getTransactionCount', [executor, 'pending']);
+  });
+
+  it('only broadcasts the exact signed payload for the configured wallet, chain and registry', async () => {
+    const testWallet = new ethers.Wallet(`0x${'11'.repeat(32)}`);
+    const payload = await testWallet.signTransaction({
+      chainId: 80002,
+      to: contractAddress,
+      nonce: 9,
+      gasLimit: 100_000,
+      gasPrice: 1,
+      data: '0x1234',
+    });
+    const broadcast = jest.fn().mockResolvedValue({});
+    const isolated = Object.create(BlockchainService.prototype) as BlockchainService;
+    Object.defineProperty(isolated, 'provider', { value: { broadcastTransaction: broadcast } });
+    isolated.getDeploymentMetadata = async () => ({
+      chainId: 80002n,
+      contractAddress,
+      executorAddress: testWallet.address,
+      networkKey: 'test',
+      deploymentId: 'test',
+      requiredConfirmations: 1,
+    });
+    await expect(
+      isolated.broadcastSignedTransaction(payload, ethers.keccak256(payload)),
+    ).resolves.toBeUndefined();
+    expect(broadcast).toHaveBeenCalledWith(payload);
+    broadcast.mockClear();
+    await expect(isolated.broadcastSignedTransaction(payload, txHash)).rejects.toThrow(
+      'does not match',
+    );
+    expect(broadcast).not.toHaveBeenCalled();
+    const wrongChain = await testWallet.signTransaction({
+      chainId: 1,
+      to: contractAddress,
+      nonce: 9,
+      gasLimit: 100_000,
+      gasPrice: 1,
+    });
+    await expect(
+      isolated.broadcastSignedTransaction(wrongChain, ethers.keccak256(wrongChain)),
+    ).rejects.toThrow('does not match');
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('finds a mined nonce replacement even when the RPC ignores transaction prefetching', async () => {
+    getBlockNumber.mockResolvedValue(100);
+    getBlock.mockImplementation(async (_height, prefetch) =>
+      prefetch
+        ? {
+            transactions: [txHash],
+            getPrefetchedTransaction: () => {
+              throw new Error('not prefetched');
+            },
+          }
+        : { hash: blockHash },
+    );
+    getTransaction.mockResolvedValue({ hash: txHash, from: executor, nonce: 9 });
+    await expect(service.findMinedTransactionByNonce(executor, 9n)).resolves.toBe(txHash);
+    expect(getTransaction).toHaveBeenCalledWith(txHash);
   });
 });

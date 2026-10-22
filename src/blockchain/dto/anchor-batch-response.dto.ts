@@ -12,6 +12,7 @@ interface AnchorBatchRecord {
   blockNumber: bigint | null;
   networkKey: string | null;
   chainId: bigint | null;
+  chainInstanceId?: string | null;
   contractAddress: string | null;
   deploymentId: string | null;
   executorAddress: string | null;
@@ -29,6 +30,13 @@ interface AnchorBatchRecord {
   lastCheckedAt: Date | null;
   nextCheckAt: Date | null;
   confirmedAt: Date | null;
+  transactionHistory?: unknown;
+  missingChecks?: number;
+  rebroadcastAttempts?: number;
+  lastBroadcastAttemptAt?: Date | null;
+  monitorUntil?: Date | null;
+  lastReorgAt?: Date | null;
+  reorgCount?: number;
 }
 
 export interface AnchorResponseTarget {
@@ -88,6 +96,12 @@ export class AnchorBatchResponseDto {
 
   @ApiProperty({ nullable: true, example: '80002' })
   chainId!: string | null;
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Hardhat run/reset identity, null for public chains or unidentified legacy history.',
+  })
+  chainInstanceId!: string | null;
 
   @ApiProperty({
     nullable: true,
@@ -146,6 +160,24 @@ export class AnchorBatchResponseDto {
   @ApiProperty({ format: 'date-time', nullable: true })
   confirmedAt!: Date | null;
 
+  @ApiProperty({
+    type: [Object],
+    description: 'Prepared, replacement and reorg history; never includes signed payloads.',
+  })
+  transactionHistory!: unknown[];
+  @ApiProperty()
+  missingChecks!: number;
+  @ApiProperty()
+  rebroadcastAttempts!: number;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  lastBroadcastAttemptAt!: Date | null;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  monitorUntil!: Date | null;
+  @ApiProperty({ nullable: true, type: String, format: 'date-time' })
+  lastReorgAt!: Date | null;
+  @ApiProperty()
+  reorgCount!: number;
+
   static fromRecord(
     record: AnchorBatchRecord,
     target: AnchorResponseTarget,
@@ -169,6 +201,7 @@ export class AnchorBatchResponseDto {
       blockNumber: record.blockNumber?.toString() ?? null,
       networkKey: record.networkKey,
       chainId: record.chainId?.toString() ?? null,
+      chainInstanceId: record.chainInstanceId ?? null,
       contractAddress: record.contractAddress,
       deploymentId: record.deploymentId,
       executorAddress: record.executorAddress,
@@ -186,6 +219,13 @@ export class AnchorBatchResponseDto {
       lastCheckedAt: record.lastCheckedAt,
       nextCheckAt: record.nextCheckAt,
       confirmedAt: record.confirmedAt,
+      transactionHistory: Array.isArray(record.transactionHistory) ? record.transactionHistory : [],
+      missingChecks: record.missingChecks ?? 0,
+      rebroadcastAttempts: record.rebroadcastAttempts ?? 0,
+      lastBroadcastAttemptAt: record.lastBroadcastAttemptAt ?? null,
+      monitorUntil: record.monitorUntil ?? null,
+      lastReorgAt: record.lastReorgAt ?? null,
+      reorgCount: record.reorgCount ?? 0,
     };
   }
 }

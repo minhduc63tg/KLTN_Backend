@@ -108,7 +108,7 @@ export class BlockchainController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
     summary:
-      'Owner-approved recovery of a confirmed anchor whose transaction disappeared; preserves historical evidence and sends no transaction',
+      'Owner-approved recovery of missing Hardhat local evidence; preserves history and never bypasses public-chain reorgs',
   })
   @ApiOkResponse({ type: AnchorBatchResponseDto })
   releaseMissingAnchor(

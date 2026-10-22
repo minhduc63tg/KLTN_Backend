@@ -2,6 +2,24 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-21 - Local Hardhat Reset Isolation and Operations Filters
+
+- Added `chain_instance_id` and scoped local reservations, nonce allocation, receipt monitoring and verification to Hardhat's actual run/reset identity. Same wallet/chain/address on a restarted node no longer imports old nonce reservations; public-chain nonce coordination remains wallet-wide.
+- Fail closed when local metadata is unavailable or changes during preparation/broadcast. Never replay unidentified/pre-reset signed payloads on the new instance. Historical rows, hashes, proofs and signatures remain unchanged; owners explicitly request new anchors on the current run.
+- Changed operations defaults to all records, fixed status-selection filter intent on web and clarified unidentified legacy confirmations/history. Current-run lists deliberately exclude unknown old history; the all-history view remains available.
+- Applied additive migration `20261021040000_local_chain_instance_scope`, regenerated Prisma and verified read-only against the configured database/RPC: pending nonce 0 now gives next scoped nonce 0, not historical nonce 2. No chain transaction was prepared or broadcast by the diagnostic.
+- Validation: 39 suites / 360 backend tests, strict typecheck, production build and Prisma validation passed. Includes run/reset isolation, fail-closed replay, current-instance verification and public-chain compatibility. Real browser/on-chain acceptance remains manual.
+- See `../VAN_HANH_BLOCKCHAIN.md` for upgrade/recovery steps. No actual `.env`, mobile, smart contract or testnet deployment changes.
+
+## 2026-10-21 - Blockchain Operational Reliability
+
+- Added pre-broadcast signed transaction journaling, transaction-scoped PostgreSQL wallet locks and explicit nonce allocation shared across backend instances. Ambiguous broadcast replies remain submitted; no transaction is broadcast before durable persistence.
+- Added conservative repeated missing checks, bounded identical-payload rebroadcast, mined same-nonce replacement discovery/history and canonical receipt-block verification. Recent confirmations are monitored for 24 hours by default; RPC failures are not automatically classified as reorgs.
+- Added JWT/ADMIN-only operational list/search/filter, audited check/same-hash rebroadcast endpoints and corresponding web screen. Single-RPC release recovery is limited to explicit owner-approved Hardhat local recovery; public-chain evidence cannot be unlocked this way.
+- Applied additive migration `20261021030000_blockchain_operational_reliability` and regenerated Prisma. A real database check verified new columns and cross-connection advisory-lock exclusion/release, without changing application rows or broadcasting chain transactions.
+- Configuration, rollout, operator instructions and remaining limits: `../VAN_HANH_BLOCKCHAIN.md`. No mobile, smart contract, deployment, actual `.env` or testnet changes.
+- Validation: 38 suites / 346 backend tests; strict typecheck, production build and Prisma validation. Real read-only operations queries and cross-connection DB locks passed; no live blockchain transactions were sent for verification.
+
 ## 2026-10-21 - Remove the Unused Legacy Reminder Queue
 
 - Removed `Reminder`, `Contract.reminders` and `ReminderType` from Prisma schema and regenerated the client. Kept `Notification`, its web/API reminder flows and `ReminderStatus` (`reminder_status`) unchanged.

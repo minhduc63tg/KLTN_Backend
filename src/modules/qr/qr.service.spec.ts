@@ -286,6 +286,7 @@ describe('QrService', () => {
         anchorItem: { findFirst: findAnchorItem },
       } as unknown as PrismaService;
       const blockchain = {
+        refreshRuntimeIdentity: async () => undefined,
         getConfiguredIdentity: () => ({ chainId: null, contractAddress: null }),
         getAnchoredBatch: jest.fn().mockResolvedValue({
           batchId: 7n,

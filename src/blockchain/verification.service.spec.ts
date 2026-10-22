@@ -32,6 +32,7 @@ describe('VerificationService', () => {
     anchorItem: { findFirst: anchorItemFindFirst },
   } as unknown as PrismaService;
   const blockchainService = {
+    refreshRuntimeIdentity: async () => undefined,
     getAnchoredBatch,
     getConfiguredIdentity,
   } as unknown as BlockchainService;
@@ -119,6 +120,49 @@ describe('VerificationService', () => {
     );
   });
 
+  it('looks for the current Hardhat run and does not verify fallback history against that run', async () => {
+    const current = `0x${'c'.repeat(64)}`;
+    const historical = `0x${'d'.repeat(64)}`;
+    const registry = '0x0000000000000000000000000000000000000010';
+    getConfiguredIdentity.mockReturnValue({
+      chainId: 31337n,
+      chainInstanceId: current,
+      contractAddress: registry,
+    });
+    anchorItemFindFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({
+      leafHash: fileHash,
+      merkleProof: [],
+      batch: {
+        id: anchorBatchId,
+        merkleRoot: fileHash,
+        txHash,
+        chainId: 31337n,
+        chainInstanceId: historical,
+        contractAddress: registry,
+        requiredConfirmations: 1,
+      },
+    });
+    getAnchoredBatch.mockRejectedValueOnce(
+      new BlockchainEvidenceError('DEPLOYMENT_MISMATCH', 'Old Hardhat run.'),
+    );
+    await expect(service.verifyContractVersion(contractVersionId, ownerId)).resolves.toMatchObject({
+      verified: false,
+      blockchainStatus: 'DEPLOYMENT_MISMATCH',
+    });
+    expect(anchorItemFindFirst).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        where: expect.objectContaining({
+          batch: expect.objectContaining({ chainInstanceId: current }),
+        }),
+      }),
+    );
+    expect(getAnchoredBatch).toHaveBeenCalledWith(
+      txHash,
+      expect.objectContaining({ chainInstanceId: historical }),
+    );
+  });
+
   it.each([
     'NETWORK_MISMATCH',
     'PENDING_CONFIRMATIONS',
@@ -158,6 +202,7 @@ describe('VerificationService', () => {
     );
     expect(getAnchoredBatch).toHaveBeenCalledWith(txHash, {
       chainId: null,
+      chainInstanceId: null,
       contractAddress: null,
     });
     expect(result).toEqual({

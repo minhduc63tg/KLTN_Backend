@@ -178,6 +178,11 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     OTP_MAX_ATTEMPTS: { defaultValue: 5, min: 3, max: 10 },
     SIGNING_INVITATION_TTL_HOURS: { defaultValue: 72, min: 1, max: 720 },
     BLOCKCHAIN_REQUIRED_CONFIRMATIONS: { defaultValue: 1, min: 1, max: 100 },
+    BLOCKCHAIN_REORG_MONITOR_MS: { defaultValue: 86_400_000, min: 60_000, max: 604_800_000 },
+    BLOCKCHAIN_CONFIRMED_CHECK_INTERVAL_MS: { defaultValue: 60_000, min: 5_000, max: 3_600_000 },
+    BLOCKCHAIN_MISSING_CHECK_THRESHOLD: { defaultValue: 3, min: 2, max: 20 },
+    BLOCKCHAIN_MAX_REBROADCAST_ATTEMPTS: { defaultValue: 3, min: 0, max: 10 },
+    BLOCKCHAIN_REPLACEMENT_SCAN_BLOCKS: { defaultValue: 128, min: 1, max: 2_000 },
     BLOCKCHAIN_RECONCILIATION_INTERVAL_MS: {
       defaultValue: 15_000,
       min: 1_000,
