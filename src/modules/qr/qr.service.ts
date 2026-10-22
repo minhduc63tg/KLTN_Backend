@@ -1,15 +1,22 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Injectable, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   VerificationService,
   type AnchorTargetWhere,
 } from '../../blockchain/verification.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import type { Prisma, PublicVerification } from '../../generated/prisma/client.js';
 import { AnchorStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import { IssuePublicVerificationResponseDto } from './dto/issue-public-verification-response.dto.js';
 import { PublicVerificationResponseDto } from './dto/public-verification-response.dto.js';
+import { QrTarget, QrPublicationResponseDto } from './dto/qr-publication.dto.js';
 
 const PUBLIC_CODE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -36,84 +43,210 @@ export class QrService {
     contractVersionId: string,
     ownerId: string,
   ): Promise<IssuePublicVerificationResponseDto> {
-    const version = await this.prisma.contractVersion.findFirst({
-      where: {
-        id: contractVersionId,
-        contract: { createdBy: ownerId, signingVersionId: contractVersionId },
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    if (!version) {
-      throw this.publicationTargetNotFound();
-    }
-
-    const code = this.createCode();
-    const codeHash = this.hashCode(code);
-    const record = await this.prisma.publicVerification.upsert({
-      where: { contractVersionId: version.id },
-      update: { codeHash, createdBy: ownerId },
-      create: { codeHash, contractVersionId: version.id, createdBy: ownerId },
-      select: { updatedAt: true },
-    });
-
-    return this.toIssueResponse('CONTRACT_VERSION', code, record.updatedAt);
+    return this.issueCode(QrTarget.CONTRACT_VERSION, contractVersionId, ownerId);
   }
 
   async issueAppendixCode(
     appendixId: string,
     ownerId: string,
   ): Promise<IssuePublicVerificationResponseDto> {
-    const appendix = await this.prisma.appendix.findFirst({
-      where: {
-        id: appendixId,
-        contract: { createdBy: ownerId },
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    if (!appendix) {
-      throw this.publicationTargetNotFound();
-    }
-
-    const code = this.createCode();
-    const codeHash = this.hashCode(code);
-    const record = await this.prisma.publicVerification.upsert({
-      where: { appendixId: appendix.id },
-      update: { codeHash, createdBy: ownerId },
-      create: { codeHash, appendixId: appendix.id, createdBy: ownerId },
-      select: { updatedAt: true },
-    });
-
-    return this.toIssueResponse('APPENDIX', code, record.updatedAt);
+    return this.issueCode(QrTarget.APPENDIX, appendixId, ownerId);
   }
 
   async issueFinalArtifactCode(
     finalArtifactId: string,
     ownerId: string,
   ): Promise<IssuePublicVerificationResponseDto> {
-    const artifact = await this.prisma.finalSignedArtifact.findFirst({
-      where: {
-        id: finalArtifactId,
-        OR: [
-          { contract: { createdBy: ownerId } },
-          { appendix: { contract: { createdBy: ownerId } } },
-        ],
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    if (!artifact) throw this.publicationTargetNotFound();
+    return this.issueCode(QrTarget.FINAL_ARTIFACT, finalArtifactId, ownerId);
+  }
 
-    const code = this.createCode();
-    const codeHash = this.hashCode(code);
-    const record = await this.prisma.publicVerification.upsert({
-      where: { finalArtifactId: artifact.id },
-      update: { codeHash, createdBy: ownerId },
-      create: { codeHash, finalArtifactId: artifact.id, createdBy: ownerId },
-      select: { updatedAt: true },
+  async getPublication(
+    target: QrTarget,
+    id: string,
+    ownerId: string,
+  ): Promise<QrPublicationResponseDto> {
+    await this.assertOwnedTarget(this.prisma, target, id, ownerId);
+    const record = await this.prisma.publicVerification.findUnique({
+      where: this.targetWhere(target, id),
     });
-    return this.toIssueResponse('FINAL_ARTIFACT', code, record.updatedAt);
+    return this.toPublication(target, record);
+  }
+
+  async rotateCode(target: QrTarget, id: string, ownerId: string, expectedRevision: number) {
+    return this.changePublication(target, id, ownerId, 'ROTATE', expectedRevision);
+  }
+
+  async revokeCode(target: QrTarget, id: string, ownerId: string, expectedRevision: number) {
+    return this.changePublication(target, id, ownerId, 'REVOKE', expectedRevision);
+  }
+
+  private async issueCode(
+    target: QrTarget,
+    id: string,
+    ownerId: string,
+  ): Promise<IssuePublicVerificationResponseDto> {
+    const result = await this.changePublication(target, id, ownerId, 'ISSUE');
+    return {
+      targetType: result.targetType,
+      verificationCode: result.verificationCode!,
+      verificationPath: result.verificationPath!,
+      issuedAt: result.issuedAt!,
+      revision: result.revision!,
+    };
+  }
+
+  private async changePublication(
+    target: QrTarget,
+    id: string,
+    ownerId: string,
+    action: 'ISSUE' | 'ROTATE' | 'REVOKE',
+    expectedRevision?: number,
+  ): Promise<QrPublicationResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      // Serialize across API instances, including the first publication (no row yet).
+      if (target === QrTarget.CONTRACT_VERSION)
+        await tx.$queryRaw`SELECT id FROM contract_versions WHERE id = ${id}::uuid FOR UPDATE`;
+      else if (target === QrTarget.APPENDIX)
+        await tx.$queryRaw`SELECT id FROM appendices WHERE id = ${id}::uuid FOR UPDATE`;
+      else
+        await tx.$queryRaw`SELECT id FROM final_signed_artifacts WHERE id = ${id}::uuid FOR UPDATE`;
+      await this.assertOwnedTarget(tx, target, id, ownerId);
+      const where = this.targetWhere(target, id);
+      const existing = await tx.publicVerification.findUnique({ where });
+      if (action === 'ISSUE' && existing?.revokedAt) {
+        throw new ConflictException({
+          code: 'PUBLICATION_REVOKED',
+          message: 'This publication was revoked. Explicitly issue a new code to publish it again.',
+        });
+      }
+      if (action === 'ISSUE' && existing?.publicCode) return this.toPublication(target, existing);
+      if (action !== 'ISSUE' && (!existing || existing.revision !== expectedRevision)) {
+        throw new ConflictException({
+          code: 'PUBLICATION_STATE_CHANGED',
+          message: 'The publication changed. Reload it before confirming this action.',
+        });
+      }
+      if (action === 'REVOKE' && existing!.revokedAt) return this.toPublication(target, existing);
+      if (!existing || action === 'ROTATE')
+        await this.assertOwnedTarget(tx, target, id, ownerId, true);
+
+      const now = new Date();
+      const code = action === 'REVOKE' ? null : this.createCode();
+      const record = existing
+        ? await tx.publicVerification.update({
+            where,
+            data:
+              action === 'REVOKE'
+                ? { revokedAt: now, revision: { increment: 1 } }
+                : {
+                    publicCode: code!,
+                    issuedAt: now,
+                    revokedAt: null,
+                    revision: { increment: 1 },
+                    // Legacy links cannot be reconstructed from a hash. Preserve that alias
+                    // during explicit upgrade; rotation intentionally invalidates both links.
+                    ...(action === 'ROTATE' ? { codeHash: this.hashCode(code!) } : {}),
+                  },
+          })
+        : await tx.publicVerification.create({
+            data: {
+              ...where,
+              codeHash: this.hashCode(code!),
+              publicCode: code!,
+              issuedAt: now,
+              createdBy: ownerId,
+            },
+          });
+      await tx.auditLog.create({
+        data: {
+          entityType: 'PUBLIC_VERIFICATION',
+          entityId: record.id,
+          action:
+            action === 'REVOKE'
+              ? 'QR_REVOKED'
+              : action === 'ROTATE'
+                ? 'QR_ROTATED'
+                : existing
+                  ? 'QR_LEGACY_UPGRADED'
+                  : 'QR_ISSUED',
+          actorId: ownerId,
+          actorType: 'USER',
+          metadata: { targetType: target, targetId: id, revision: record.revision },
+        },
+      });
+      return this.toPublication(target, record);
+    });
+  }
+
+  private targetWhere(target: QrTarget, id: string) {
+    if (target === QrTarget.CONTRACT_VERSION) return { contractVersionId: id };
+    if (target === QrTarget.APPENDIX) return { appendixId: id };
+    return { finalArtifactId: id };
+  }
+
+  private async assertOwnedTarget(
+    db: Prisma.TransactionClient,
+    target: QrTarget,
+    id: string,
+    ownerId: string,
+    publishing = false,
+  ) {
+    const anchored = publishing
+      ? { anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } } }
+      : {};
+    const document =
+      target === QrTarget.CONTRACT_VERSION
+        ? await db.contractVersion.findFirst({
+            where: {
+              id,
+              contract: { createdBy: ownerId, ...(publishing ? { signingVersionId: id } : {}) },
+              ...anchored,
+            },
+            select: { id: true },
+          })
+        : target === QrTarget.APPENDIX
+          ? await db.appendix.findFirst({
+              where: { id, contract: { createdBy: ownerId }, ...anchored },
+              select: { id: true },
+            })
+          : await db.finalSignedArtifact.findFirst({
+              where: {
+                id,
+                OR: [
+                  { contract: { createdBy: ownerId } },
+                  { appendix: { contract: { createdBy: ownerId } } },
+                ],
+                ...anchored,
+              },
+              select: { id: true },
+            });
+    if (!document) throw this.publicationTargetNotFound();
+  }
+
+  private toPublication(
+    target: QrTarget,
+    record: PublicVerification | null,
+  ): QrPublicationResponseDto {
+    const active = record !== null && !record.revokedAt;
+    const code = active ? record.publicCode : null;
+    const apiPrefix = this.configService
+      .get<string>('API_PREFIX', 'api/v1')
+      .replace(/^\/+|\/+$/g, '');
+    return {
+      targetType:
+        target === QrTarget.CONTRACT_VERSION
+          ? 'CONTRACT_VERSION'
+          : target === QrTarget.APPENDIX
+            ? 'APPENDIX'
+            : 'FINAL_ARTIFACT',
+      status: !record ? 'NOT_ISSUED' : active ? 'ACTIVE' : 'REVOKED',
+      revision: record?.revision ?? null,
+      issuedAt: record?.issuedAt.toISOString() ?? null,
+      revokedAt: record?.revokedAt?.toISOString() ?? null,
+      verificationCode: code,
+      verificationPath: code ? `/${apiPrefix}/public/verification/${code}` : null,
+      legacyLinkActive: Boolean(active && (!code || this.hashCode(code) !== record.codeHash)),
+    };
   }
 
   async verifyCode(code: string): Promise<PublicVerificationResponseDto> {
@@ -182,8 +315,11 @@ export class QrService {
       throw this.publicVerificationNotFound();
     }
 
-    const publication = await this.prisma.publicVerification.findUnique({
-      where: { codeHash: this.hashCode(normalizedCode) },
+    const publication = await this.prisma.publicVerification.findFirst({
+      where: {
+        revokedAt: null,
+        OR: [{ publicCode: normalizedCode }, { codeHash: this.hashCode(normalizedCode) }],
+      },
       select: {
         contractVersion: {
           select: {
@@ -279,22 +415,6 @@ export class QrService {
 
   private hashCode(code: string): string {
     return createHash('sha256').update(code, 'utf8').digest('hex');
-  }
-
-  private toIssueResponse(
-    targetType: PublishedTarget['targetType'],
-    code: string,
-    issuedAt: Date,
-  ): IssuePublicVerificationResponseDto {
-    const apiPrefix = this.configService
-      .get<string>('API_PREFIX', 'api/v1')
-      .replace(/^\/+|\/+$/g, '');
-    return {
-      targetType,
-      verificationCode: code,
-      verificationPath: `/${apiPrefix}/public/verification/${code}`,
-      issuedAt: issuedAt.toISOString(),
-    };
   }
 
   private publicationTargetNotFound(): NotFoundException {

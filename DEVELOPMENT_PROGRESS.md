@@ -2,6 +2,14 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-22 - Stable Public QR and Explicit Revocation
+
+- Added owner-scoped publication retrieval and idempotent QR issuance for contract versions, appendices and final PDFs. Viewing/re-downloading does not rotate codes; revocation and rotation are separate explicit operations with revision guards and transactional document row locks/audit writes.
+- Preserved hash-only pre-upgrade links. Explicit owner upgrade adds a recoverable public identifier without invalidating the old alias; rotate/revoke invalidates both. Public identifiers never authorize private file download.
+- Applied additive migration `20261022010000_stable_public_qr` and regenerated Prisma. No existing publication was rotated or revoked by the migration or checks; no environment/mobile/chain deployment changes.
+- Validation: 41 suites / 384 backend tests, strict typecheck and production build passed. A real Prisma/database smoke test exercised reads, retries, legacy aliases, rotation, revocation, republication, ownership and stale revision rejection in one rolled-back fixture transaction. No emails, uploads or blockchain calls.
+- API/rollout/manual browser checklist: `../QUAN_LY_QR_XAC_MINH.md`.
+
 ## 2026-10-21 - Local Hardhat Reset Isolation and Operations Filters
 
 - Added `chain_instance_id` and scoped local reservations, nonce allocation, receipt monitoring and verification to Hardhat's actual run/reset identity. Same wallet/chain/address on a restarted node no longer imports old nonce reservations; public-chain nonce coordination remains wallet-wide.

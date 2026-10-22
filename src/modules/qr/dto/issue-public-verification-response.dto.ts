@@ -5,7 +5,7 @@ export class IssuePublicVerificationResponseDto {
   targetType!: 'CONTRACT_VERSION' | 'APPENDIX' | 'FINAL_ARTIFACT';
 
   @ApiProperty({
-    description: 'Opaque code returned only when it is issued or rotated',
+    description: 'Stable public identifier, also retrievable by the document owner',
     example: 'IuWaVQ7x0zbfz0Y3d6FAiYUdBxPvlNDpkf9SgQvZqRk',
   })
   verificationCode!: string;
@@ -18,4 +18,7 @@ export class IssuePublicVerificationResponseDto {
 
   @ApiProperty({ format: 'date-time' })
   issuedAt!: string;
+
+  @ApiProperty()
+  revision!: number;
 }

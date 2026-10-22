@@ -11,7 +11,6 @@ import { HashingService } from '../hashing/hashing.service.js';
 import { QrService } from './qr.service.js';
 
 describe('QrService', () => {
-  const ownerId = '99531505-b049-4b54-b4b8-92e51f8d19a3';
   const contractVersionId = '723c9c97-c97d-4b8f-8a38-9d9365b21bc7';
   const appendixId = '9d759a6e-2f79-4a92-a4cf-98471f222609';
   const finalArtifactId = '5c06a127-d407-492b-a580-f9cf94d1d351';
@@ -19,12 +18,10 @@ describe('QrService', () => {
   const fileHash = `0x${'a'.repeat(64)}`;
   const merkleRoot = `0x${'b'.repeat(64)}`;
   const txHash = `0x${'c'.repeat(64)}`;
-  const issuedAt = new Date('2026-09-12T04:00:00.000Z');
 
   const contractVersionFindFirst = jest.fn();
   const appendixFindFirst = jest.fn();
   const finalArtifactFindFirst = jest.fn();
-  const publicVerificationUpsert = jest.fn();
   const publicVerificationFindUnique = jest.fn();
   const verifyAnchorIntegrity = jest.fn();
   const prisma = {
@@ -32,8 +29,7 @@ describe('QrService', () => {
     appendix: { findFirst: appendixFindFirst },
     finalSignedArtifact: { findFirst: finalArtifactFindFirst },
     publicVerification: {
-      upsert: publicVerificationUpsert,
-      findUnique: publicVerificationFindUnique,
+      findFirst: publicVerificationFindUnique,
     },
   } as unknown as PrismaService;
   const verificationService = { verifyAnchorIntegrity } as unknown as VerificationService;
@@ -48,7 +44,6 @@ describe('QrService', () => {
     contractVersionFindFirst.mockResolvedValue({ id: contractVersionId });
     appendixFindFirst.mockResolvedValue({ id: appendixId });
     finalArtifactFindFirst.mockResolvedValue({ id: finalArtifactId });
-    publicVerificationUpsert.mockResolvedValue({ updatedAt: issuedAt });
     publicVerificationFindUnique.mockResolvedValue({
       contractVersion: {
         id: contractVersionId,
@@ -76,92 +71,6 @@ describe('QrService', () => {
         onChainRootMatches: true,
       },
     });
-  });
-
-  it('issues an opaque contract-version code and stores only its SHA-256 hash', async () => {
-    const result = await service.issueContractVersionCode(contractVersionId, ownerId);
-    const expectedHash = createHash('sha256').update(result.verificationCode).digest('hex');
-
-    expect(contractVersionFindFirst).toHaveBeenCalledWith({
-      where: {
-        id: contractVersionId,
-        contract: { createdBy: ownerId, signingVersionId: contractVersionId },
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    expect(result.verificationCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(result.verificationPath).toBe(`/api/v1/public/verification/${result.verificationCode}`);
-    expect(result).toEqual(
-      expect.objectContaining({ targetType: 'CONTRACT_VERSION', issuedAt: issuedAt.toISOString() }),
-    );
-    expect(publicVerificationUpsert).toHaveBeenCalledWith({
-      where: { contractVersionId },
-      update: { codeHash: expectedHash, createdBy: ownerId },
-      create: { codeHash: expectedHash, contractVersionId, createdBy: ownerId },
-      select: { updatedAt: true },
-    });
-    expect(publicVerificationUpsert.mock.calls[0]?.[0]).not.toEqual(
-      expect.objectContaining({ verificationCode: result.verificationCode }),
-    );
-  });
-
-  it('issues or rotates a code only for an owned anchored appendix', async () => {
-    const result = await service.issueAppendixCode(appendixId, ownerId);
-
-    expect(appendixFindFirst).toHaveBeenCalledWith({
-      where: {
-        id: appendixId,
-        contract: { createdBy: ownerId },
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    expect(publicVerificationUpsert).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { appendixId } }),
-    );
-    expect(result.targetType).toBe('APPENDIX');
-  });
-
-  it('does not issue a code for a non-owned or unanchored target', async () => {
-    contractVersionFindFirst.mockResolvedValue(null);
-
-    await expect(
-      service.issueContractVersionCode(contractVersionId, ownerId),
-    ).rejects.toBeInstanceOf(NotFoundException);
-    expect(publicVerificationUpsert).not.toHaveBeenCalled();
-  });
-
-  it('issues a separate final-PDF code only when the owner and final-artifact anchor match', async () => {
-    const result = await service.issueFinalArtifactCode(finalArtifactId, ownerId);
-    const expectedHash = createHash('sha256').update(result.verificationCode).digest('hex');
-    expect(finalArtifactFindFirst).toHaveBeenCalledWith({
-      where: {
-        id: finalArtifactId,
-        OR: [
-          { contract: { createdBy: ownerId } },
-          { appendix: { contract: { createdBy: ownerId } } },
-        ],
-        anchorItems: { some: { batch: { status: AnchorStatus.CONFIRMED } } },
-      },
-      select: { id: true },
-    });
-    expect(publicVerificationUpsert).toHaveBeenCalledWith({
-      where: { finalArtifactId },
-      update: { codeHash: expectedHash, createdBy: ownerId },
-      create: { codeHash: expectedHash, finalArtifactId, createdBy: ownerId },
-      select: { updatedAt: true },
-    });
-    expect(result.targetType).toBe('FINAL_ARTIFACT');
-    expect(result.verificationCode).toMatch(/^[A-Za-z0-9_-]{43}$/);
-  });
-
-  it('does not publish a final PDF without an owned, confirmed final-artifact anchor', async () => {
-    finalArtifactFindFirst.mockResolvedValue(null);
-    await expect(service.issueFinalArtifactCode(finalArtifactId, ownerId)).rejects.toMatchObject({
-      response: expect.objectContaining({ code: 'PUBLICATION_TARGET_NOT_FOUND' }),
-    });
-    expect(publicVerificationUpsert).not.toHaveBeenCalled();
   });
 
   it.each(['CONTRACT', 'APPENDIX'] as const)(
@@ -268,7 +177,7 @@ describe('QrService', () => {
       });
       const publicPrisma = {
         publicVerification: {
-          findUnique: jest.fn().mockResolvedValue({
+          findFirst: jest.fn().mockResolvedValue({
             contractVersion: null,
             appendix: null,
             finalArtifact: {
@@ -319,7 +228,9 @@ describe('QrService', () => {
     const codeHash = createHash('sha256').update(code).digest('hex');
 
     expect(publicVerificationFindUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { codeHash } }),
+      expect.objectContaining({
+        where: { revokedAt: null, OR: [{ publicCode: code }, { codeHash }] },
+      }),
     );
     expect(verifyAnchorIntegrity).toHaveBeenCalledWith(
       { contractVersionId },

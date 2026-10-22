@@ -1,9 +1,12 @@
 import {
+  Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
+  ParseEnumPipe,
   ParseFilePipeBuilder,
   ParseUUIDPipe,
   Post,
@@ -27,6 +30,11 @@ import type { AuthenticatedUser } from '../../common/types/authenticated-user.ty
 import { IssuePublicVerificationResponseDto } from './dto/issue-public-verification-response.dto.js';
 import { PublicVerificationResponseDto } from './dto/public-verification-response.dto.js';
 import { QrService } from './qr.service.js';
+import {
+  ChangeQrPublicationDto,
+  QrPublicationResponseDto,
+  QrTarget,
+} from './dto/qr-publication.dto.js';
 
 // The service keeps source documents at 20 MiB and permits final PDFs up to 50 MiB.
 const MAX_DOCUMENT_SIZE = 50 * 1024 * 1024;
@@ -39,8 +47,9 @@ export class QrController {
   constructor(private readonly qrService: QrService) {}
 
   @Post('contract-version/:id')
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({
-    summary: 'Issue or rotate the public verification code for an owned anchored version',
+    summary: 'Get or create a stable public code for an owned anchored version (does not rotate)',
   })
   @ApiCreatedResponse({ type: IssuePublicVerificationResponseDto })
   issueContractVersionCode(
@@ -51,8 +60,9 @@ export class QrController {
   }
 
   @Post('appendix/:id')
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({
-    summary: 'Issue or rotate the public verification code for an owned anchored appendix',
+    summary: 'Get or create a stable public code for an owned anchored appendix (does not rotate)',
   })
   @ApiCreatedResponse({ type: IssuePublicVerificationResponseDto })
   issueAppendixCode(
@@ -63,8 +73,9 @@ export class QrController {
   }
 
   @Post('final-artifact/:id')
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({
-    summary: 'Issue or rotate the public verification code for an owned anchored final PDF',
+    summary: 'Get or create a stable public code for an owned anchored final PDF (does not rotate)',
   })
   @ApiCreatedResponse({ type: IssuePublicVerificationResponseDto })
   issueFinalArtifactCode(
@@ -72,6 +83,48 @@ export class QrController {
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<IssuePublicVerificationResponseDto> {
     return this.qrService.issueFinalArtifactCode(id, user.id);
+  }
+
+  @Get(':target/:id')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Retrieve the current publication without issuing or changing a code' })
+  @ApiOkResponse({ type: QrPublicationResponseDto })
+  getPublication(
+    @Param('target', new ParseEnumPipe(QrTarget)) target: QrTarget,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<QrPublicationResponseDto> {
+    return this.qrService.getPublication(target, id, user.id);
+  }
+
+  @Post(':target/:id/rotate')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Explicitly replace the public code, invalidating all previous links' })
+  @ApiOkResponse({ type: QrPublicationResponseDto })
+  rotateCode(
+    @Param('target', new ParseEnumPipe(QrTarget)) target: QrTarget,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangeQrPublicationDto,
+  ): Promise<QrPublicationResponseDto> {
+    return this.qrService.rotateCode(target, id, user.id, dto.expectedRevision);
+  }
+
+  @Post(':target/:id/revoke')
+  @HttpCode(HttpStatus.OK)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({
+    summary: 'Revoke public verification without deleting documents or blockchain evidence',
+  })
+  @ApiOkResponse({ type: QrPublicationResponseDto })
+  revokeCode(
+    @Param('target', new ParseEnumPipe(QrTarget)) target: QrTarget,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangeQrPublicationDto,
+  ): Promise<QrPublicationResponseDto> {
+    return this.qrService.revokeCode(target, id, user.id, dto.expectedRevision);
   }
 }
 
@@ -81,6 +134,8 @@ export class PublicVerificationController {
   constructor(private readonly qrService: QrService) {}
 
   @Get(':code')
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Robots-Tag', 'noindex, nofollow')
   @ApiOperation({ summary: 'Verify a published document without authentication' })
   @ApiOkResponse({ type: PublicVerificationResponseDto })
   verifyCode(@Param('code') code: string): Promise<PublicVerificationResponseDto> {
@@ -88,6 +143,7 @@ export class PublicVerificationController {
   }
 
   @Post(':code/file')
+  @Header('Cache-Control', 'no-store')
   @HttpCode(HttpStatus.OK)
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DOCUMENT_SIZE, files: 1 } }))
   @ApiOperation({ summary: 'Verify uploaded document bytes using a public verification code' })
