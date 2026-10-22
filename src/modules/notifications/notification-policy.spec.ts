@@ -13,6 +13,15 @@ const signer = {
 };
 
 describe('Signing reminder policy', () => {
+  it('allows only the exact non-credential guest receipt fragment', () => {
+    const path = '/guest-documents#delivery=c5ba98bd-0ab4-4658-af11-83dad186251b';
+    expect(safeNotificationPath(path)).toBe(path);
+    expect(safeNotificationPath('/guest-documents#delivery=secret')).toBeNull();
+    expect(safeNotificationPath(path + '&token=secret')).toBeNull();
+    expect(
+      safeNotificationPath('/guest-documents?delivery=c5ba98bd-0ab4-4658-af11-83dad186251b'),
+    ).toBeNull();
+  });
   it('accepts a registered signer through the inclusive Vietnam expiry date', () => {
     expect(reminderBlockedReason(target, signer, now)).toBeNull();
   });

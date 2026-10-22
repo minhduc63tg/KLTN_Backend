@@ -41,6 +41,20 @@ function fixture() {
   return { row, prisma, mail, notifications, service };
 }
 describe('Notification email outbox', () => {
+  it('retains the private pickup fragment in ready emails and uses the existing durable outbox', async () => {
+    const f = fixture();
+    f.row.type = 'GUEST_DOCUMENT_READY';
+    f.row.actionPath = '/guest-documents#delivery=c5ba98bd-0ab4-4658-af11-83dad186251b';
+    await f.service.deliverDue();
+    expect(f.notifications.canDeliverReminder).not.toHaveBeenCalled();
+    expect(f.mail.sendNotification).toHaveBeenCalledWith(
+      f.row.recipientEmail,
+      f.row.title,
+      f.row.body,
+      f.row.actionPath,
+      'notification/job-id',
+    );
+  });
   it('still creates account notifications and automatic reminders without pretending unconfigured email was sent', async () => {
     const f = fixture();
     f.prisma.auditLog.findMany.mockResolvedValue([{ id: 'event-id' }]);

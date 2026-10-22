@@ -5,9 +5,10 @@ import { AuthModule } from '../auth/auth.module.js';
 import { NotificationsController } from './notifications.controller.js';
 import { NotificationsService } from './notifications.service.js';
 import { NotificationWorkerService } from './notification-worker.service.js';
+import { GuestDocumentsModule } from '../guest-documents/guest-documents.module.js';
 
 @Module({
-  imports: [AuthModule, PassportModule.register({ defaultStrategy: 'jwt' })],
+  imports: [AuthModule, PassportModule.register({ defaultStrategy: 'jwt' }), GuestDocumentsModule],
   controllers: [NotificationsController],
   providers: [NotificationsService, NotificationWorkerService, JwtAuthGuard],
 })

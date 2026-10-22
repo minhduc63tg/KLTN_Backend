@@ -28,6 +28,6 @@ import { RequestThrottleService } from './request-throttle.service.js';
     PasswordResetService,
     RequestThrottleService,
   ],
-  exports: [JwtAuthGuard, OtpService],
+  exports: [JwtAuthGuard, OtpService, RequestThrottleService],
 })
 export class AuthModule {}

@@ -47,6 +47,10 @@ export class CloudinaryService {
     return this.downloadResource(publicId, 'raw', MAX_STORED_DOCUMENT_BYTES);
   }
 
+  downloadFinalArtifact(publicId: string): Promise<Buffer> {
+    return this.downloadResource(publicId, 'raw', 50 * 1024 * 1024);
+  }
+
   downloadSignatureImage(publicId: string): Promise<Buffer> {
     return this.downloadResource(publicId, 'image', MAX_STORED_SIGNATURE_BYTES);
   }

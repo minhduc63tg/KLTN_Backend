@@ -9,6 +9,7 @@ import { ConfigService } from '@nestjs/config';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import { GuestDocumentsService } from '../guest-documents/guest-documents.service.js';
 import {
   REMINDER_INTERVAL_MS,
   reminderBlockedReason,
@@ -44,6 +45,7 @@ export class NotificationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly guestDocuments: GuestDocumentsService,
   ) {}
 
   async listMine(userId: string, page: number, limit: number) {
@@ -201,6 +203,12 @@ export class NotificationsService {
         });
         if (!event || event.notificationEvent) return;
         const metadata = (event.metadata ?? {}) as Record<string, unknown>;
+        if (event.action === 'FINAL_SIGNED_ARTIFACT_CREATED') {
+          if (typeof metadata.artifactId === 'string')
+            await this.guestDocuments.queueForArtifact(tx, metadata.artifactId);
+          await tx.notificationEvent.create({ data: { eventId } });
+          return;
+        }
         const kind: DocumentKind =
           event.action === 'SIGNER_SIGNED'
             ? metadata.appendixId
@@ -251,7 +259,7 @@ export class NotificationsService {
               title: `${label} ${type === 'SIGNING_COMPLETED' ? 'đã ký đủ' : 'đã hết hạn'}`,
               body:
                 type === 'SIGNING_COMPLETED'
-                  ? `${label} — ${target.title} đã được tất cả người ký hoàn tất. PDF kết quả được tạo riêng và có thể cần thời gian xử lý. Hoàn tất ký không đồng nghĩa đã ghi nhận blockchain. ${recipient.userId ? 'Mở hồ sơ/lịch sử ký để xem tài liệu.' : 'Liên hệ người tạo để nhận bản PDF kết quả qua kênh an toàn.'}`
+                  ? `${label} — ${target.title} đã được tất cả người ký hoàn tất. PDF kết quả được tạo riêng và có thể cần thời gian xử lý. Hoàn tất ký không đồng nghĩa đã ghi nhận blockchain. ${recipient.userId ? 'Mở hồ sơ/lịch sử ký để xem tài liệu.' : 'Bạn sẽ nhận email riêng kèm liên kết nhận bản cuối sau khi PDF được tạo thành công. Liên kết yêu cầu OTP gửi đến đúng email người ký, không yêu cầu ký lại.'}`
                   : `${label} — ${target.title} đã hết hạn theo ngày hết hạn của hợp đồng (giờ Việt Nam). Các lượt ký còn chờ đã kết thúc; chữ ký đã có và lịch sử vẫn được giữ. Thông báo hết hạn không phải kết luận file bị sửa đổi.`,
               actionPath: recipient.actionPath,
             })),

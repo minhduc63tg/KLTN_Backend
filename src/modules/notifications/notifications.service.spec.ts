@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../../database/prisma.service.js';
 import { NotificationsService } from './notifications.service.js';
+import { GuestDocumentsService } from '../guest-documents/guest-documents.service.js';
 
 const mock = () => jest.fn<(...args: any[]) => Promise<any>>();
 function fixture() {
@@ -55,19 +56,47 @@ function fixture() {
     ...tx,
     $transaction: jest.fn(async (work: (client: typeof tx) => Promise<any>) => work(tx)),
   };
+  const delivery = { queueForArtifact: mock().mockResolvedValue({ queuedCount: 1 }) };
   return {
     tx,
     prisma,
     target,
     signer,
+    delivery,
     service: new NotificationsService(
       prisma as unknown as PrismaService,
       { get: (_key: string, fallback?: unknown) => fallback } as unknown as ConfigService,
+      delivery as unknown as GuestDocumentsService,
     ),
   };
 }
 
 describe('NotificationsService authorization and document scope', () => {
+  it('queues guest receipt emails only from persisted final-artifact-ready events', async () => {
+    const f = fixture();
+    f.tx.auditLog.findUnique.mockResolvedValue({
+      action: 'FINAL_SIGNED_ARTIFACT_CREATED',
+      metadata: { artifactId: 'artifact-id' },
+      notificationEvent: null,
+    });
+    await f.service.queueEvent('ready-event');
+    expect(f.delivery.queueForArtifact).toHaveBeenCalledWith(f.tx, 'artifact-id');
+    expect(f.tx.notification.createMany).not.toHaveBeenCalled();
+    expect(f.tx.notificationEvent.create).toHaveBeenCalledWith({
+      data: { eventId: 'ready-event' },
+    });
+  });
+  it('leaves the ready event retryable if durable receipt notification creation fails', async () => {
+    const f = fixture();
+    f.tx.auditLog.findUnique.mockResolvedValue({
+      action: 'FINAL_SIGNED_ARTIFACT_CREATED',
+      metadata: { artifactId: 'artifact-id' },
+      notificationEvent: null,
+    });
+    f.delivery.queueForArtifact.mockRejectedValueOnce(new Error('DB temporarily unavailable'));
+    await expect(f.service.queueEvent('ready-event')).rejects.toThrow();
+    expect(f.tx.notificationEvent.create).not.toHaveBeenCalled();
+  });
   it('never creates a reminder for another owner', async () => {
     const f = fixture();
     await expect(f.service.remind('signer-id', 'other-owner')).rejects.toMatchObject({

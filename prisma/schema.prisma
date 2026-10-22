@@ -296,6 +296,7 @@ model ContractSigner {
   user                       User?                    @relation(fields: [userId], references: [id], onDelete: SetNull)
   evidence                   SigningEvidence?
   notifications              Notification[]
+  documentAccesses           GuestDocumentAccess[]
 
   @@index([contractId])
   @@index([appendixId])
@@ -329,25 +330,47 @@ model SigningEvidence {
 }
 
 model FinalSignedArtifact {
-  id                 String              @id @default(uuid()) @db.Uuid
-  contractId         String?             @unique @map("contract_id") @db.Uuid
-  appendixId         String?             @unique @map("appendix_id") @db.Uuid
-  sourceFileHash     String              @map("source_file_hash") @db.VarChar(66)
-  evidenceHash       String              @map("evidence_hash") @db.VarChar(66)
-  fileUrl            String              @map("file_url") @db.VarChar(2048)
-  fileHash           String              @map("file_hash") @db.VarChar(66)
-  filePublicId       String              @map("file_public_id") @db.VarChar(500)
-  formatVersion      String              @default("SIGNED_PDF_V1") @map("format_version") @db.VarChar(50)
-  generatedAt        DateTime            @map("generated_at") @db.Timestamptz(6)
-  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
-  contract           Contract?           @relation(fields: [contractId], references: [id], onDelete: Cascade)
-  appendix           Appendix?           @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+  id                 String                @id @default(uuid()) @db.Uuid
+  contractId         String?               @unique @map("contract_id") @db.Uuid
+  appendixId         String?               @unique @map("appendix_id") @db.Uuid
+  sourceFileHash     String                @map("source_file_hash") @db.VarChar(66)
+  evidenceHash       String                @map("evidence_hash") @db.VarChar(66)
+  fileUrl            String                @map("file_url") @db.VarChar(2048)
+  fileHash           String                @map("file_hash") @db.VarChar(66)
+  filePublicId       String                @map("file_public_id") @db.VarChar(500)
+  formatVersion      String                @default("SIGNED_PDF_V1") @map("format_version") @db.VarChar(50)
+  generatedAt        DateTime              @map("generated_at") @db.Timestamptz(6)
+  createdAt          DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract           Contract?             @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix           Appendix?             @relation(fields: [appendixId], references: [id], onDelete: Cascade)
   anchorItems        AnchorItem[]
   publicVerification PublicVerification?
+  guestAccesses      GuestDocumentAccess[]
 
   @@index([fileHash])
   @@index([evidenceHash])
   @@map("final_signed_artifacts")
+}
+
+model GuestDocumentAccess {
+  id                String              @id @default(uuid()) @db.Uuid
+  artifactId        String              @map("artifact_id") @db.Uuid
+  signerId          String              @map("signer_id") @db.Uuid
+  recipientEmail    String              @map("recipient_email") @db.VarChar(320)
+  otpHash           String?             @map("otp_hash") @db.VarChar(64)
+  otpExpiresAt      DateTime?           @map("otp_expires_at") @db.Timestamptz(6)
+  otpAttemptCount   Int                 @default(0) @map("otp_attempt_count")
+  otpLastSentAt     DateTime?           @map("otp_last_sent_at") @db.Timestamptz(6)
+  accessVersion     Int                 @default(1) @map("access_version")
+  lastEmailQueuedAt DateTime?           @map("last_email_queued_at") @db.Timestamptz(6)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+  artifact          FinalSignedArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  signer            ContractSigner      @relation(fields: [signerId], references: [id], onDelete: Cascade)
+
+  @@unique([artifactId, signerId])
+  @@index([signerId])
+  @@map("guest_document_accesses")
 }
 
 model AuditLog {

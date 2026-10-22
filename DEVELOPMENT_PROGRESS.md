@@ -2,6 +2,14 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-10-22 - Guest Final PDF Delivery and Scoped Receipt Access
+
+- Kept signing-complete notification distinct from durable final-PDF-ready delivery. Artifact-created audit events queue deduplicated guest pickup emails only after artifact persistence; existing outbox leases/retries/idempotency remain in use.
+- Added exact artifact/signer/email receipt references, single-use HMAC OTPs, persistent IP/email limits and ten-minute read-only scoped JWT sessions. Guests can retrieve canonical PDF bytes and stored/uploaded-file blockchain verification without normal account login or public QR publication. Downloads hash-check stored bytes before serving.
+- Added owner-controlled historical/resend email queuing with 15-minute recipient cooldown. Applied two forward-only migrations for access records/historical rollout and the existing notification-type CHECK; no mass historical email sends or actual environment/mobile/chain deployment changes.
+- Validation: 43 suites / 413 backend tests and production build passed. Real Prisma/event/outbox/OTP/JWT/Merkle smoke checks passed with temporary fixtures fully rolled back; mail/storage/chain were doubles, not external side effects.
+- Configuration, API behavior, storage limits and manual browser/mailbox acceptance: `../GIAO_PDF_CUOI_CHO_GUEST.md`.
+
 ## 2026-10-22 - Stable Public QR and Explicit Revocation
 
 - Added owner-scoped publication retrieval and idempotent QR issuance for contract versions, appendices and final PDFs. Viewing/re-downloading does not rotate codes; revocation and rotation are separate explicit operations with revision guards and transactional document row locks/audit writes.

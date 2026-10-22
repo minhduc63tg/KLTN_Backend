@@ -46,7 +46,14 @@ export class NotificationWorkerService implements OnApplicationBootstrap, OnAppl
     try {
       const events = await this.prisma.auditLog.findMany({
         where: {
-          action: { in: ['SIGNER_SIGNED', 'SIGNING_EXPIRED', 'DOCUMENT_EXPIRED'] },
+          action: {
+            in: [
+              'SIGNER_SIGNED',
+              'SIGNING_EXPIRED',
+              'DOCUMENT_EXPIRED',
+              'FINAL_SIGNED_ARTIFACT_CREATED',
+            ],
+          },
           notificationEvent: null,
         },
         select: { id: true },

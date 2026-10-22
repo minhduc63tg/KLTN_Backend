@@ -77,6 +77,14 @@ export class OtpService {
     );
   }
 
+  async sendGuestDocumentOtp(email: string, otp: string, expiresAt: Date): Promise<void> {
+    await this.sendEmail(
+      email,
+      'Mã OTP nhận PDF ký cuối — ContractHub',
+      `<p>Mã OTP để nhận bản PDF ký cuối của bạn:</p><p><strong>${otp}</strong></p><p>Hết hạn lúc ${this.formatVietnameseDate(expiresAt)}. Đây không phải yêu cầu ký thêm hay OTP đăng nhập. Không chia sẻ mã này.</p>`,
+    );
+  }
+
   async sendPasswordResetLink(email: string, token: string, expiresAt: Date): Promise<void> {
     if (!this.resend || !this.fromAddress) throw this.deliveryNotConfigured();
     const url = new URL(
@@ -108,7 +116,7 @@ export class OtpService {
     await this.sendEmail(
       email,
       title,
-      `<p>${this.escapeHtml(body).replace(/\n/g, '<br>')}</p>${url ? `<p><a href="${this.escapeHtml(url)}">Mở trên ContractHub</a></p>` : ''}`,
+      `<p>${this.escapeHtml(body).replace(/\n/g, '<br>')}</p>${url ? `<p><a href="${this.escapeHtml(url)}">${actionPath?.startsWith('/guest-documents#') ? 'Nhận PDF ký cuối' : 'Mở trên ContractHub'}</a></p>` : ''}`,
       idempotencyKey,
     );
   }
