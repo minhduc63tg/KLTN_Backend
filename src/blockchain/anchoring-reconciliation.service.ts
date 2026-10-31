@@ -136,7 +136,7 @@ export class AnchoringReconciliationService
                   txHash: null,
                   createdAt: { lte: pendingCutoff },
                 },
-                { status: AnchorStatus.SUBMITTED, txHash: { not: null } },
+                { status: AnchorStatus.SUBMITTED },
                 {
                   status: AnchorStatus.CONFIRMED,
                   txHash: { not: null },

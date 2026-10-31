@@ -246,7 +246,8 @@ export class BlockchainService {
       });
     }
     await this.contract!.getBatchCount();
-    if ((await this.provider!.getBalance(this.wallet!.address)) === 0n) {
+    const balance = await this.provider!.getBalance(this.wallet!.address);
+    if (balance === 0n) {
       throw new ServiceUnavailableException({
         message: 'The blockchain wallet has no native token to pay gas.',
         code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
@@ -259,6 +260,22 @@ export class BlockchainService {
       data: this.registryInterface.encodeFunctionData('anchorBatch', [merkleRoot]),
       nonce: Number(nonce),
     });
+    const feePerGas = transaction.maxFeePerGas ?? transaction.gasPrice;
+    if (transaction.gasLimit == null || feePerGas == null) {
+      throw new ServiceUnavailableException({
+        code: 'BLOCKCHAIN_FEE_UNAVAILABLE',
+        message: 'The RPC did not provide a gas limit and fee for the anchor transaction.',
+      });
+    }
+    const maximumCost =
+      ethers.toBigInt(transaction.gasLimit) * ethers.toBigInt(feePerGas) +
+      ethers.toBigInt(transaction.value ?? 0);
+    if (balance < maximumCost) {
+      throw new ServiceUnavailableException({
+        code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+        message: 'The blockchain wallet does not have enough native token for the maximum gas fee.',
+      });
+    }
     const signedTransaction = await this.wallet!.signTransaction(transaction);
     return {
       ...deployment,

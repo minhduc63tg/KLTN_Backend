@@ -2,7 +2,6 @@ const REQUIRED_URL_VARIABLES = ['DATABASE_URL'] as const;
 const REQUIRED_SECRET_VARIABLES = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'] as const;
 const JWT_DURATION_PATTERN = /^\d+(ms|s|m|h|d|w|y)$/;
 const EVM_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/;
-const EVM_PRIVATE_KEY_PATTERN = /^0x[0-9a-fA-F]{64}$/;
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/;
 const PROVIDER_MODEL_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/;
 
@@ -129,9 +128,6 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       }
     } catch {
       throw new Error('Environment variable BLOCKCHAIN_RPC_URL must be a valid HTTP(S) URL.');
-    }
-    if (!EVM_PRIVATE_KEY_PATTERN.test(String(config.BLOCKCHAIN_PRIVATE_KEY).trim())) {
-      throw new Error('Environment variable BLOCKCHAIN_PRIVATE_KEY must be a 32-byte hex key.');
     }
     if (!EVM_ADDRESS_PATTERN.test(String(config.CONTRACT_ADDRESS).trim())) {
       throw new Error('Environment variable CONTRACT_ADDRESS must be an EVM address.');

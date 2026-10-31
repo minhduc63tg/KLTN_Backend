@@ -1,4 +1,5 @@
 import { jest } from '@jest/globals';
+import { Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
 import { BlockchainService } from './blockchain.service.js';
@@ -141,6 +142,52 @@ describe('AnchorSubmissionService durable journal', () => {
     expect(updateMany).not.toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: AnchorStatus.FAILED }) }),
     );
+  });
+
+  it('reports insufficient funds without exposing provider secrets or dropping the durable hash', async () => {
+    const warning = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const secret = 'private-key-and-credential-bearing-rpc-url';
+    broadcastSignedTransaction.mockRejectedValueOnce(
+      Object.assign(new Error(secret), { code: 'INSUFFICIENT_FUNDS', payload: secret }),
+    );
+    try {
+      const result = await service.submit(id, root);
+      expect(result).toMatchObject({
+        txHash,
+        status: AnchorStatus.SUBMITTED,
+        failureCode: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+      });
+      expect(result.errorMessage).not.toContain(secret);
+      expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('BLOCKCHAIN_INSUFFICIENT_FUNDS'),
+      );
+      expect(updateMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ failureCode: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
+        }),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('preserves a safe preparation error code and never broadcasts on insufficient funds', async () => {
+    prepareAnchorTransaction.mockRejectedValueOnce(
+      Object.assign(new Error('sensitive RPC details'), { code: 'INSUFFICIENT_FUNDS' }),
+    );
+    await expect(service.submit(id, root)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
+    });
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: AnchorStatus.FAILED,
+          failureCode: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+        }),
+      }),
+    );
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
   });
 
   it('does not prepare a second transaction for an already-submitted batch', async () => {

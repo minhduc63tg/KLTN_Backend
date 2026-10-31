@@ -111,6 +111,31 @@ describe('AnchoringReconciliationService', () => {
     expect(broadcastSignedTransaction).not.toHaveBeenCalled();
   });
 
+  it('selects and fails submitted batches without a hash instead of leaving them stuck', async () => {
+    findMany.mockResolvedValue([{ ...batch, txHash: null }]);
+    await expect(service.reconcileDueBatches()).resolves.toBe(1);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            { OR: expect.arrayContaining([{ status: AnchorStatus.SUBMITTED }]) },
+          ]),
+        }),
+      }),
+    );
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: AnchorStatus.FAILED,
+          failureCode: 'ANCHOR_SUBMISSION_METADATA_INCOMPLETE',
+          nextCheckAt: null,
+        }),
+      }),
+    );
+    expect(observeAnchorTransaction).not.toHaveBeenCalled();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
   it('does not reconcile or mutate a batch from another deployment', async () => {
     isCurrentDeployment.mockReturnValue(false);
     await expect(service.reconcileDueBatches()).resolves.toBe(0);

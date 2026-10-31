@@ -1,10 +1,12 @@
-import { ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
 import { BlockchainService } from './blockchain.service.js';
 
 @Injectable()
 export class AnchorSubmissionService {
+  private readonly logger = new Logger(AnchorSubmissionService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly blockchain: BlockchainService,
@@ -106,23 +108,24 @@ export class AnchorSubmissionService {
         { maxWait: 10_000, timeout: 60_000 },
       );
     } catch (error) {
+      const failure = this.describeFailure(error, 'ANCHOR_PREPARATION_FAILED');
+      this.logger.warn(`Anchor batch ${batchId} preparation failed: ${failure.code}.`);
       // A DB commit can succeed even when the acknowledgement is lost. Never release a
       // journaled transaction: CAS only reservations which still have no tx hash.
       await this.prisma.anchorBatch.updateMany({
         where: { id: batchId, status: AnchorStatus.PENDING, txHash: null },
         data: {
           status: AnchorStatus.FAILED,
-          failureCode: 'ANCHOR_PREPARATION_FAILED',
-          errorMessage:
-            'Transaction preparation was not completed; no new broadcast was requested.',
+          failureCode: failure.code,
+          errorMessage: `${failure.message} No new broadcast was requested.`,
           nextCheckAt: null,
         },
       });
       if (error instanceof ConflictException || error instanceof ServiceUnavailableException)
         throw error;
       throw new ServiceUnavailableException({
-        code: 'ANCHOR_PREPARATION_FAILED',
-        message: 'Unable to persist the transaction safely before broadcast.',
+        code: failure.code,
+        message: failure.message,
       });
     }
 
@@ -139,16 +142,17 @@ export class AnchorSubmissionService {
         data: { broadcastAt: now, lastBroadcastAttemptAt: now },
       });
       return { ...prepared, broadcastAt: now, lastBroadcastAttemptAt: now };
-    } catch {
+    } catch (error) {
+      const failure = this.describeFailure(error, 'ANCHOR_BROADCAST_UNCERTAIN');
+      this.logger.warn(`Anchor batch ${batchId} broadcast was not acknowledged: ${failure.code}.`);
       // Timeout / already-known / lost RPC reply is NOT proof of failure. The durable
       // hash is returned with 202; reconciliation will observe or rebroadcast it.
       try {
         await this.prisma.anchorBatch.updateMany({
           where: { id: batchId, status: AnchorStatus.SUBMITTED, txHash: prepared.txHash },
           data: {
-            failureCode: 'ANCHOR_BROADCAST_UNCERTAIN',
-            errorMessage:
-              'RPC submission could not be acknowledged. The saved transaction will be checked before any retry.',
+            failureCode: failure.code,
+            errorMessage: `${failure.message} The saved transaction will be checked before any retry.`,
           },
         });
       } catch {
@@ -156,9 +160,55 @@ export class AnchorSubmissionService {
       }
       return {
         ...prepared,
-        failureCode: 'ANCHOR_BROADCAST_UNCERTAIN',
-        errorMessage: 'Waiting for RPC acknowledgement and receipt checks.',
+        failureCode: failure.code,
+        errorMessage: `${failure.message} Waiting for receipt checks.`,
       };
     }
+  }
+
+  private describeFailure(error: unknown, fallback: string): { code: string; message: string } {
+    const response = error instanceof ServiceUnavailableException ? error.getResponse() : null;
+    const code =
+      response && typeof response === 'object' && 'code' in response
+        ? response.code
+        : error && typeof error === 'object' && 'code' in error
+          ? error.code
+          : null;
+    // Only fixed messages/codes are safe: provider errors can include RPC credentials or raw payloads.
+    const failures: Record<string, { code: string; message: string }> = {
+      INSUFFICIENT_FUNDS: {
+        code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+        message: 'The wallet has insufficient native token to pay the transaction fee.',
+      },
+      BLOCKCHAIN_INSUFFICIENT_FUNDS: {
+        code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
+        message: 'The wallet has insufficient native token to pay the transaction fee.',
+      },
+      BLOCKCHAIN_FEE_UNAVAILABLE: {
+        code: 'BLOCKCHAIN_FEE_UNAVAILABLE',
+        message: 'The RPC did not provide the gas limit or transaction fee.',
+      },
+      NONCE_EXPIRED: {
+        code: 'BLOCKCHAIN_NONCE_EXPIRED',
+        message:
+          'The transaction nonce has already been consumed. Check wallet transaction history.',
+      },
+      REPLACEMENT_UNDERPRICED: {
+        code: 'BLOCKCHAIN_REPLACEMENT_UNDERPRICED',
+        message: 'The RPC rejected the replacement transaction fee.',
+      },
+      CALL_EXCEPTION: {
+        code: 'BLOCKCHAIN_CALL_EXCEPTION',
+        message: 'The contract call reverted during transaction processing or gas estimation.',
+      },
+      TIMEOUT: { code: 'BLOCKCHAIN_RPC_TIMEOUT', message: 'The blockchain RPC request timed out.' },
+      NETWORK_ERROR: {
+        code: 'BLOCKCHAIN_RPC_NETWORK_ERROR',
+        message: 'The blockchain RPC connection failed.',
+      },
+    };
+    return typeof code === 'string' && Object.hasOwn(failures, code)
+      ? failures[code]
+      : { code: fallback, message: 'The anchor transaction could not be processed reliably.' };
   }
 }

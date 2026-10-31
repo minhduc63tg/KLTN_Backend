@@ -204,6 +204,21 @@ describe('validateEnvironment', () => {
     );
   });
 
+  it.each(['a'.repeat(64), 'wallet-key-without-a-fixed-format'])(
+    'does not enforce a private key format during environment validation (case %#)',
+    (privateKey) => {
+      const result = validateEnvironment({
+        DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+        ...validAuthenticationConfig,
+        BLOCKCHAIN_RPC_URL: 'http://127.0.0.1:8545',
+        BLOCKCHAIN_PRIVATE_KEY: privateKey,
+        CONTRACT_ADDRESS: `0x${'b'.repeat(40)}`,
+      });
+
+      expect(result.BLOCKCHAIN_PRIVATE_KEY).toBe(privateKey);
+    },
+  );
+
   it('validates blockchain identity and reconciliation settings', () => {
     expect(() =>
       validateEnvironment({

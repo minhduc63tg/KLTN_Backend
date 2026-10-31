@@ -66,7 +66,11 @@ describe('BlockchainService', () => {
     getLogs.mockResolvedValue([{ transactionHash: txHash, blockNumber: 100 }]);
     getTransaction.mockResolvedValue({ nonce: 9 });
     getBlock.mockResolvedValue({ hash: blockHash, timestamp: 1_789_142_400 });
-    populateTransaction.mockResolvedValue({ nonce: 9 });
+    populateTransaction.mockResolvedValue({
+      nonce: 9,
+      gasLimit: 100_000n,
+      maxFeePerGas: 30_000_000_000n,
+    });
     signTransaction.mockResolvedValue('0x1234');
     send.mockResolvedValue('0x9');
     getBlockNumber.mockResolvedValue(102);
@@ -100,6 +104,33 @@ describe('BlockchainService', () => {
       response: expect.objectContaining({ code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
     });
     expect(anchorBatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { gasLimit: 100_000n, maxFeePerGas: 30_000_000_000n },
+    { gasLimit: 100_000n, gasPrice: 30_000_000_000n },
+  ])('rejects a nonzero balance below the maximum transaction cost (case %#)', async (fees) => {
+    getBalance.mockResolvedValue(2_999_999_999_999_999n);
+    populateTransaction.mockResolvedValue({ nonce: 9, ...fees });
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
+    });
+    expect(signTransaction).not.toHaveBeenCalled();
+  });
+
+  it('accepts a balance equal to the maximum fee', async () => {
+    getBalance.mockResolvedValue(3_000_000_000_000_000n);
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).resolves.toHaveProperty(
+      'txHash',
+    );
+  });
+
+  it('does not sign when the RPC cannot populate transaction fees', async () => {
+    populateTransaction.mockResolvedValue({ nonce: 9, gasLimit: 100_000n });
+    await expect(service.prepareAnchorTransaction(merkleRoot, 9n)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'BLOCKCHAIN_FEE_UNAVAILABLE' }),
+    });
+    expect(signTransaction).not.toHaveBeenCalled();
   });
 
   it('does not send when the RPC reports a different chain', async () => {
