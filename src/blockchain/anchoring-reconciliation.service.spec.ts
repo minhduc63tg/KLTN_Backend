@@ -428,15 +428,154 @@ describe('AnchoringReconciliationService', () => {
     );
   });
 
-  it('does not rebroadcast after the retry budget is exhausted', async () => {
-    missingBatch({ rebroadcastAttempts: 3 });
+  it('waits for cooldown after the initial retry burst without requiring admin action', async () => {
+    missingBatch({
+      rebroadcastAttempts: 3,
+      lastBroadcastAttemptAt: new Date(now.getTime() - 60_000),
+    });
     await service.reconcileDueBatches();
     expect(broadcastSignedTransaction).not.toHaveBeenCalled();
     expect(updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ failureCode: 'ANCHOR_MANUAL_REVIEW_REQUIRED' }),
+        data: expect.objectContaining({ failureCode: 'ANCHOR_REBROADCAST_COOLDOWN' }),
       }),
     );
+  });
+
+  it('automatically recovers an exhausted durable batch after cooldown without resetting its counter', async () => {
+    missingBatch({
+      rebroadcastAttempts: 3,
+      lastBroadcastAttemptAt: new Date(now.getTime() - 900_000),
+    });
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).toHaveBeenCalledWith('0x1234', txHash, null);
+    expect(updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: { rebroadcastAttempts: { increment: 1 }, lastBroadcastAttemptAt: now },
+      }),
+    );
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          failureCode: 'ANCHOR_REBROADCAST',
+          transactionHistory: [expect.objectContaining({ automaticRecovery: true, txHash })],
+        }),
+      }),
+    );
+  });
+
+  it('recovers legacy exhausted batches without a last-attempt timestamp using their submission time', async () => {
+    missingBatch({ rebroadcastAttempts: 38, lastBroadcastAttemptAt: null });
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('honors persisted cooldown after restart even when recovery has already run many times', async () => {
+    missingBatch({ rebroadcastAttempts: 38, lastBroadcastAttemptAt: now });
+    const restarted = new AnchoringReconciliationService(prisma, blockchainService, configService);
+    await restarted.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not recover a future nonce after cooldown while an earlier nonce remains unmined', async () => {
+    missingBatch({ rebroadcastAttempts: 3, lastBroadcastAttemptAt: null });
+    getWalletTransactionCount.mockResolvedValue(1n);
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not recover when automatic rebroadcast is explicitly disabled', async () => {
+    missingBatch({ rebroadcastAttempts: 3 });
+    const disabled = new AnchoringReconciliationService(prisma, blockchainService, {
+      get: (key: string) =>
+        key === 'BLOCKCHAIN_MAX_REBROADCAST_ATTEMPTS' ? 0 : configService.get(key),
+    } as ConfigService);
+    await disabled.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('allows an explicit operator same-hash retry after the automatic budget is exhausted', async () => {
+    missingBatch({ rebroadcastAttempts: 3, missingChecks: 3 });
+    await service.checkNow(batchId, true);
+    expect(broadcastSignedTransaction).toHaveBeenCalledWith('0x1234', txHash, null);
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          failureCode: 'ANCHOR_REBROADCAST',
+          transactionHistory: [
+            expect.objectContaining({ kind: 'REBROADCAST_ACKNOWLEDGED', txHash }),
+          ],
+        }),
+      }),
+    );
+  });
+
+  it('preserves retry budget for future nonces blocked behind a missing earlier transaction', async () => {
+    missingBatch();
+    getWalletTransactionCount.mockResolvedValue(1n);
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          failureCode: 'ANCHOR_NONCE_GAP',
+        }),
+      }),
+    );
+    expect(
+      updateMany.mock.calls.some(
+        ([arg]) => 'rebroadcastAttempts' in (arg as { data: object }).data,
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps a lost rebroadcast reply retryable with the same durable hash and history', async () => {
+    missingBatch();
+    broadcastSignedTransaction.mockRejectedValueOnce(
+      new Error('timeout containing sensitive request'),
+    );
+    await service.reconcileDueBatches();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          failureCode: 'ANCHOR_REBROADCAST_UNCERTAIN',
+          transactionHistory: [expect.objectContaining({ kind: 'REBROADCAST_UNCERTAIN', txHash })],
+        }),
+      }),
+    );
+    expect((updateMany.mock.calls.at(-1)?.[0] as { data: object }).data).not.toHaveProperty(
+      'status',
+    );
+  });
+
+  it('does not broadcast if ownership is lost while reserving the retry attempt', async () => {
+    missingBatch();
+    updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await service.reconcileDueBatches();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('does not time out a fresh submission just because its reservation is old', async () => {
+    findMany.mockResolvedValue([{ ...batch, submittedAt: new Date(now.getTime() - 1_000) }]);
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'PENDING',
+      confirmations: 0,
+      anchoredBatch: null,
+    });
+    await service.reconcileDueBatches();
+    expect(isTransactionMissing).not.toHaveBeenCalled();
+    expect(updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ failureCode: null }) }),
+    );
+  });
+
+  it('preserves confirmed receipt metadata when RPC temporarily returns null after restart', async () => {
+    missingBatch({ status: AnchorStatus.CONFIRMED, blockHash, confirmedAt: now });
+    await service.reconcileDueBatches();
+    const data = (updateMany.mock.calls.at(-1)?.[0] as { data: object }).data;
+    for (const field of ['status', 'confirmedAt', 'blockHash', 'transactionHistory', 'reorgCount'])
+      expect(data).not.toHaveProperty(field);
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
   });
 
   it('adopts a mined replacement hash but does not accept its evidence yet', async () => {
@@ -487,6 +626,13 @@ describe('AnchoringReconciliationService', () => {
 
   it('demotes a confirmed batch after lost canonical evidence, preserving history', async () => {
     missingBatch({ status: AnchorStatus.CONFIRMED, blockHash, confirmedAt: now });
+    observeAnchorTransaction.mockResolvedValue({
+      state: 'PENDING',
+      confirmations: 0,
+      anchoredBatch: null,
+      blockNumber: null,
+      failureCode: 'ANCHOR_RECEIPT_NONCANONICAL',
+    });
     await service.reconcileDueBatches();
     expect(updateMany).toHaveBeenLastCalledWith(
       expect.objectContaining({

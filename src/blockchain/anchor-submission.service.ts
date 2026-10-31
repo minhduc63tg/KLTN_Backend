@@ -55,7 +55,6 @@ export class AnchorSubmissionService {
                 ...nonceScope,
                 executorAddress: { equals: identity.executorAddress, mode: 'insensitive' },
                 walletNonce: { not: null },
-                status: { in: [AnchorStatus.SUBMITTED, AnchorStatus.CONFIRMED] },
               },
               orderBy: { walletNonce: 'desc' },
             }),
@@ -75,11 +74,20 @@ export class AnchorSubmissionService {
               message:
                 'Confirmed wallet history is missing on the RPC. Check the network or local chain reset before submitting.',
             });
-          // Include durable, not-yet-broadcast transactions: eth_getTransactionCount cannot see them.
-          const nonce =
-            last?.walletNonce != null && last.walletNonce >= pendingNonce
-              ? last.walletNonce + 1n
-              : pendingNonce;
+          // A durable hash can be absent from this node's mempool. Allocating
+          // max(saved nonce)+1 in that case builds an unmineable future-nonce queue.
+          // Do not reuse that nonce either: its signed transaction can still be mined.
+          if (
+            pendingNonce < latestNonce ||
+            (last?.walletNonce != null && last.walletNonce >= pendingNonce)
+          )
+            throw new ConflictException({
+              code: 'BLOCKCHAIN_WALLET_NONCE_GAP',
+              message:
+                'A saved wallet transaction is not reflected in the RPC pending nonce. Reconcile the earliest unresolved nonce before submitting another anchor.',
+            });
+          // The RPC must account for every durable nonce before we advance it.
+          const nonce = pendingNonce;
           const signed = await this.blockchain.prepareAnchorTransaction(merkleRoot, nonce);
           if (identity.chainId === 31337n && signed.chainInstanceId !== identity.chainInstanceId)
             throw new ConflictException({
@@ -100,6 +108,7 @@ export class AnchorSubmissionService {
               submittedAt: now,
               nextCheckAt: now,
               transactionHistory: [
+                ...(Array.isArray(batch.transactionHistory) ? batch.transactionHistory : []),
                 { kind: 'PREPARED', txHash, nonce: walletNonce.toString(), at: now.toISOString() },
               ],
             },
@@ -130,12 +139,14 @@ export class AnchorSubmissionService {
     }
 
     // A worker may race this broadcast. Sending the identical signed payload is idempotent.
+    let rpcAcknowledged = false;
     try {
       await this.blockchain.broadcastSignedTransaction(
         prepared.signedTransaction!,
         prepared.txHash!,
         prepared.chainInstanceId,
       );
+      rpcAcknowledged = true;
       const now = new Date();
       await this.prisma.anchorBatch.updateMany({
         where: { id: batchId, txHash: prepared.txHash },
@@ -143,8 +154,22 @@ export class AnchorSubmissionService {
       });
       return { ...prepared, broadcastAt: now, lastBroadcastAttemptAt: now };
     } catch (error) {
-      const failure = this.describeFailure(error, 'ANCHOR_BROADCAST_UNCERTAIN');
-      this.logger.warn(`Anchor batch ${batchId} broadcast was not acknowledged: ${failure.code}.`);
+      const failure = rpcAcknowledged
+        ? {
+            code: 'ANCHOR_BROADCAST_ACK_PERSIST_FAILED',
+            message: 'RPC acknowledged the broadcast but saving its acknowledgement failed.',
+          }
+        : this.describeFailure(error, 'ANCHOR_BROADCAST_UNCERTAIN');
+      this.logger.warn(
+        JSON.stringify({
+          event: 'ANCHOR_BROADCAST_INCOMPLETE',
+          batchId,
+          txHash: prepared.txHash,
+          nonce: prepared.walletNonce?.toString(),
+          rpcAcknowledged,
+          code: failure.code,
+        }),
+      );
       // Timeout / already-known / lost RPC reply is NOT proof of failure. The durable
       // hash is returned with 202; reconciliation will observe or rebroadcast it.
       try {
@@ -167,7 +192,10 @@ export class AnchorSubmissionService {
   }
 
   private describeFailure(error: unknown, fallback: string): { code: string; message: string } {
-    const response = error instanceof ServiceUnavailableException ? error.getResponse() : null;
+    const response =
+      error instanceof ServiceUnavailableException || error instanceof ConflictException
+        ? error.getResponse()
+        : null;
     const code =
       response && typeof response === 'object' && 'code' in response
         ? response.code
@@ -176,6 +204,10 @@ export class AnchorSubmissionService {
           : null;
     // Only fixed messages/codes are safe: provider errors can include RPC credentials or raw payloads.
     const failures: Record<string, { code: string; message: string }> = {
+      BLOCKCHAIN_WALLET_NONCE_GAP: {
+        code: 'BLOCKCHAIN_WALLET_NONCE_GAP',
+        message: 'Reconcile the earliest unresolved wallet nonce before creating another anchor.',
+      },
       INSUFFICIENT_FUNDS: {
         code: 'BLOCKCHAIN_INSUFFICIENT_FUNDS',
         message: 'The wallet has insufficient native token to pay the transaction fee.',
@@ -197,6 +229,18 @@ export class AnchorSubmissionService {
         code: 'BLOCKCHAIN_REPLACEMENT_UNDERPRICED',
         message: 'The RPC rejected the replacement transaction fee.',
       },
+      TRANSACTION_UNDERPRICED: {
+        code: 'BLOCKCHAIN_TRANSACTION_UNDERPRICED',
+        message: 'The RPC rejected the transaction fee as below its acceptance policy.',
+      },
+      NONCE_TOO_HIGH: {
+        code: 'BLOCKCHAIN_WALLET_NONCE_GAP',
+        message: 'The RPC reports a gap before this wallet nonce. Reconcile earlier transactions.',
+      },
+      ALREADY_KNOWN: {
+        code: 'ANCHOR_BROADCAST_ALREADY_KNOWN',
+        message: 'The RPC already knows this signed transaction; receipt checks will continue.',
+      },
       CALL_EXCEPTION: {
         code: 'BLOCKCHAIN_CALL_EXCEPTION',
         message: 'The contract call reverted during transaction processing or gas estimation.',
@@ -207,8 +251,35 @@ export class AnchorSubmissionService {
         message: 'The blockchain RPC connection failed.',
       },
     };
-    return typeof code === 'string' && Object.hasOwn(failures, code)
-      ? failures[code]
-      : { code: fallback, message: 'The anchor transaction could not be processed reliably.' };
+    if (typeof code === 'string' && Object.hasOwn(failures, code)) return failures[code];
+    // ethers may wrap node rejections as UNKNOWN_ERROR. Classify a small set of
+    // known reasons without ever persisting/logging the provider's message/data.
+    const info = error && typeof error === 'object' && 'info' in error ? error.info : null;
+    const rpcError = info && typeof info === 'object' && 'error' in info ? info.error : null;
+    const rpcMessage =
+      rpcError &&
+      typeof rpcError === 'object' &&
+      'message' in rpcError &&
+      typeof rpcError.message === 'string'
+        ? rpcError.message
+        : '';
+    const knownReasons: [RegExp, string][] = [
+      [/insufficient funds/i, 'INSUFFICIENT_FUNDS'],
+      [/replacement.*underpriced/i, 'REPLACEMENT_UNDERPRICED'],
+      [
+        /underpriced|fee cap.*less than|(?:max )?fee per gas.*less than/i,
+        'TRANSACTION_UNDERPRICED',
+      ],
+      [/nonce too low/i, 'NONCE_EXPIRED'],
+      [/nonce too high|nonce gap/i, 'NONCE_TOO_HIGH'],
+      [/already known|known transaction/i, 'ALREADY_KNOWN'],
+    ];
+    const reason = knownReasons.find(([pattern]) => pattern.test(rpcMessage));
+    return reason
+      ? failures[reason[1]]
+      : {
+          code: fallback,
+          message: 'The anchor transaction could not be processed reliably.',
+        };
   }
 }

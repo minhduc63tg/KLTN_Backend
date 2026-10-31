@@ -50,7 +50,7 @@ export class AnchorOperationsController {
   @Post(':id/rebroadcast')
   @HttpCode(200)
   @ApiOperation({
-    summary: 'Bounded rebroadcast of the saved signed transaction, same hash/nonce/fees only',
+    summary: 'Explicit same-hash/nonce/fees retry; may exceed the automatic rebroadcast budget',
   })
   @ApiOkResponse({ type: AnchorOperationDto })
   rebroadcast(

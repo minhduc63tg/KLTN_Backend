@@ -91,16 +91,33 @@ describe('AnchorSubmissionService durable journal', () => {
     );
   });
 
-  it('allocates after a durable transaction even if the pending RPC nonce is stale', async () => {
+  it('blocks allocation when a durable transaction is missing from the RPC pending nonce', async () => {
     findFirst.mockResolvedValueOnce({ walletNonce: 7n, status: AnchorStatus.SUBMITTED });
-    await service.submit(id, root);
-    expect(prepareAnchorTransaction).toHaveBeenCalledWith(root, 8n);
+    await expect(service.submit(id, root)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'BLOCKCHAIN_WALLET_NONCE_GAP' }),
+    });
+    expect(prepareAnchorTransaction).not.toHaveBeenCalled();
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
   });
 
   it('respects a higher pending RPC nonce from external wallet activity', async () => {
     findFirst.mockResolvedValueOnce({ walletNonce: 2n, status: AnchorStatus.CONFIRMED });
     await service.submit(id, root);
     expect(prepareAnchorTransaction).toHaveBeenCalledWith(root, 5n);
+  });
+
+  it('allocates the next nonce only after the RPC sees the preceding durable transaction', async () => {
+    findFirst.mockResolvedValueOnce({ walletNonce: 4n, status: AnchorStatus.SUBMITTED });
+    await service.submit(id, root);
+    expect(prepareAnchorTransaction).toHaveBeenCalledWith(root, 5n);
+  });
+
+  it('refuses inconsistent latest and pending RPC nonce observations', async () => {
+    getWalletTransactionCount.mockImplementation(async (tag) => (tag === 'latest' ? 6n : 5n));
+    await expect(service.submit(id, root)).rejects.toMatchObject({
+      response: expect.objectContaining({ code: 'BLOCKCHAIN_WALLET_NONCE_GAP' }),
+    });
+    expect(broadcastSignedTransaction).not.toHaveBeenCalled();
   });
 
   it('fails closed if another backend holds the wallet lock', async () => {
@@ -144,6 +161,19 @@ describe('AnchorSubmissionService durable journal', () => {
     );
   });
 
+  it('distinguishes a lost database acknowledgement from a failed RPC broadcast', async () => {
+    updateMany.mockRejectedValueOnce(new Error('database unavailable after RPC success'));
+    const result = await service.submit(id, root);
+    expect(result).toMatchObject({
+      status: AnchorStatus.SUBMITTED,
+      txHash,
+      failureCode: 'ANCHOR_BROADCAST_ACK_PERSIST_FAILED',
+    });
+    expect(broadcastSignedTransaction).toHaveBeenCalledTimes(1);
+    expect(prepareAnchorTransaction).toHaveBeenCalledTimes(1);
+    expect(result).toHaveProperty('signedTransaction', '0x1234');
+  });
+
   it('reports insufficient funds without exposing provider secrets or dropping the durable hash', async () => {
     const warning = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const secret = 'private-key-and-credential-bearing-rpc-url';
@@ -167,6 +197,28 @@ describe('AnchorSubmissionService durable journal', () => {
           data: expect.objectContaining({ failureCode: 'BLOCKCHAIN_INSUFFICIENT_FUNDS' }),
         }),
       );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it('classifies wrapped RPC fee rejections without logging the provider payload', async () => {
+    const warning = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const secret = 'secret-raw-payload-and-rpc-credentials';
+    broadcastSignedTransaction.mockRejectedValueOnce({
+      code: 'UNKNOWN_ERROR',
+      info: { error: { message: `transaction underpriced ${secret}` } },
+      payload: secret,
+    });
+    try {
+      const result = await service.submit(id, root);
+      expect(result).toMatchObject({
+        status: AnchorStatus.SUBMITTED,
+        txHash,
+        failureCode: 'BLOCKCHAIN_TRANSACTION_UNDERPRICED',
+      });
+      expect(JSON.stringify(warning.mock.calls)).not.toContain(secret);
+      expect(result.errorMessage).not.toContain(secret);
     } finally {
       warning.mockRestore();
     }

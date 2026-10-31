@@ -33,6 +33,17 @@ describe('validateEnvironment', () => {
     JWT_REFRESH_SECRET: 'refresh-secret-with-at-least-32-characters',
   };
 
+  it('defaults automatic recovery cooldown to fifteen minutes and rejects rapid retry configuration', () => {
+    const base = {
+      DATABASE_URL: 'postgresql://user:password@localhost/contracts',
+      ...validAuthenticationConfig,
+    };
+    expect(validateEnvironment(base).BLOCKCHAIN_REBROADCAST_COOLDOWN_MS).toBe(900_000);
+    expect(() =>
+      validateEnvironment({ ...base, BLOCKCHAIN_REBROADCAST_COOLDOWN_MS: '1000' }),
+    ).toThrow('BLOCKCHAIN_REBROADCAST_COOLDOWN_MS');
+  });
+
   it.each([
     'http://localhost:5173, http://localhost:8081',
     'http://localhost:5173,http://localhost:8081',

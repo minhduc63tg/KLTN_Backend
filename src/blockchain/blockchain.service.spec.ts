@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import { ethers } from 'ethers';
+import { Logger } from '@nestjs/common';
 import { BlockchainService } from './blockchain.service.js';
 
 describe('BlockchainService', () => {
@@ -14,6 +15,7 @@ describe('BlockchainService', () => {
   const getBlock = jest.fn();
   const getBlockNumber = jest.fn();
   const getNetwork = jest.fn();
+  const getFeeData = jest.fn();
   const getCode = jest.fn();
   const getBalance = jest.fn();
   const getBatchCount = jest.fn();
@@ -29,6 +31,7 @@ describe('BlockchainService', () => {
 
   beforeAll(() => {
     Object.defineProperties(service, {
+      logger: { value: new Logger('BlockchainServiceTest') },
       provider: {
         value: {
           getTransactionReceipt,
@@ -37,6 +40,7 @@ describe('BlockchainService', () => {
           getBlock,
           getBlockNumber,
           getNetwork,
+          getFeeData,
           getCode,
           getBalance,
           send,
@@ -59,13 +63,23 @@ describe('BlockchainService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     getNetwork.mockResolvedValue({ chainId: 80002n });
+    getFeeData.mockResolvedValue({
+      gasPrice: 30_000_000_000n,
+      maxPriorityFeePerGas: 30_000_000_000n,
+    });
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        standard: { maxPriorityFee: 25, maxFee: 25.000000094 },
+      }),
+    } as Response);
     getCode.mockResolvedValue('0x6000');
     getBalance.mockResolvedValue(1_000_000_000_000_000_000n);
     getBatchCount.mockResolvedValue(0n);
     getEvent.mockReturnValue({ topicHash: `0x${'d'.repeat(64)}` });
     getLogs.mockResolvedValue([{ transactionHash: txHash, blockNumber: 100 }]);
     getTransaction.mockResolvedValue({ nonce: 9 });
-    getBlock.mockResolvedValue({ hash: blockHash, timestamp: 1_789_142_400 });
+    getBlock.mockResolvedValue({ hash: blockHash, timestamp: 1_789_142_400, baseFeePerGas: 63n });
     populateTransaction.mockResolvedValue({
       nonce: 9,
       gasLimit: 100_000n,
@@ -88,6 +102,70 @@ describe('BlockchainService', () => {
     });
     getBatch.mockResolvedValue([merkleRoot, 1_789_142_400n, executor]);
     anchorBatch.mockResolvedValue({ hash: txHash, nonce: 9, wait });
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('selects EIP-1559 fees from Gas Station without lowering the RPC priority recommendation', async () => {
+    await service.prepareAnchorTransaction(merkleRoot, 9n);
+    expect(populateTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 2,
+        maxPriorityFeePerGas: 30_000_000_000n,
+        maxFeePerGas: 30_000_000_126n,
+      }),
+    );
+  });
+
+  it('uses Gas Station when ethers RPC data has fallen back to a 1 gwei tip, even with zero base fee', async () => {
+    getBlock.mockResolvedValue({ baseFeePerGas: 0n });
+    getFeeData.mockResolvedValue({ maxPriorityFeePerGas: 1_000_000_000n });
+    await service.prepareAnchorTransaction(merkleRoot, 9n);
+    expect(populateTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 2,
+        maxPriorityFeePerGas: 25_000_000_000n,
+        maxFeePerGas: 25_000_000_094n,
+      }),
+    );
+  });
+
+  it.each(['timeout', 'malformed'])(
+    'falls back to dynamic RPC fees if Gas Station is %s',
+    async (failure) => {
+      if (failure === 'timeout') jest.mocked(fetch).mockRejectedValue(new Error('timeout'));
+      else
+        jest.mocked(fetch).mockResolvedValue({
+          ok: true,
+          json: async () => ({
+            standard: {
+              maxPriorityFee: -1,
+              maxFee: 0,
+            },
+          }),
+        } as Response);
+      getFeeData.mockResolvedValue({
+        gasPrice: 32_000_000_063n,
+        maxPriorityFeePerGas: 1_000_000_000n,
+      });
+      await service.prepareAnchorTransaction(merkleRoot, 9n);
+      expect(populateTransaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 2,
+          maxPriorityFeePerGas: 32_000_000_000n,
+          maxFeePerGas: 32_000_000_126n,
+        }),
+      );
+    },
+  );
+
+  it('uses legacy fees only when the latest block has no EIP-1559 base fee', async () => {
+    getBlock.mockResolvedValue({ baseFeePerGas: null });
+    await service.prepareAnchorTransaction(merkleRoot, 9n);
+    expect(populateTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 0, gasPrice: 30_000_000_000n }),
+    );
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('does not send to a registry address with no deployed code', async () => {
@@ -397,9 +475,10 @@ describe('BlockchainService', () => {
       gasPrice: 1,
       data: '0x1234',
     });
-    const broadcast = jest.fn().mockResolvedValue({});
+    const broadcast = jest.fn().mockResolvedValue({ hash: ethers.keccak256(payload) });
     const isolated = Object.create(BlockchainService.prototype) as BlockchainService;
     Object.defineProperty(isolated, 'provider', { value: { broadcastTransaction: broadcast } });
+    Object.defineProperty(isolated, 'logger', { value: new Logger('BroadcastTest') });
     isolated.getDeploymentMetadata = async () => ({
       chainId: 80002n,
       contractAddress,

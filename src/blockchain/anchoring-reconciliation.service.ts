@@ -31,6 +31,7 @@ const reconciliationBatchSelect = {
   missingChecks: true,
   rebroadcastAttempts: true,
   lastBroadcastAttemptAt: true,
+  submittedAt: true,
   blockHash: true,
   blockNumber: true,
   gasUsed: true,
@@ -62,6 +63,7 @@ export class AnchoringReconciliationService
   private readonly confirmedIntervalMs: number;
   private readonly missingThreshold: number;
   private readonly maxRebroadcasts: number;
+  private readonly rebroadcastCooldownMs: number;
   private interval: NodeJS.Timeout | null = null;
   private running = false;
 
@@ -82,6 +84,8 @@ export class AnchoringReconciliationService
       configService.get<number>('BLOCKCHAIN_CONFIRMED_CHECK_INTERVAL_MS') ?? 60_000;
     this.missingThreshold = configService.get<number>('BLOCKCHAIN_MISSING_CHECK_THRESHOLD') ?? 3;
     this.maxRebroadcasts = configService.get<number>('BLOCKCHAIN_MAX_REBROADCAST_ATTEMPTS') ?? 3;
+    this.rebroadcastCooldownMs =
+      configService.get<number>('BLOCKCHAIN_REBROADCAST_COOLDOWN_MS') ?? 900_000;
   }
 
   onApplicationBootstrap(): void {
@@ -170,6 +174,7 @@ export class AnchoringReconciliationService
     batch: ReconciliationBatch,
     now: Date,
     allowRebroadcast = true,
+    manualRebroadcast = false,
   ): Promise<boolean> {
     const processingToken = randomUUID();
     const claim = await this.prisma.anchorBatch.updateMany({
@@ -178,6 +183,8 @@ export class AnchoringReconciliationService
         status: batch.status,
         txHash: batch.txHash,
         lastCheckedAt: batch.lastCheckedAt,
+        lastBroadcastAttemptAt: batch.lastBroadcastAttemptAt,
+        rebroadcastAttempts: batch.rebroadcastAttempts,
         OR: [{ processingLockedUntil: null }, { processingLockedUntil: { lte: now } }],
       },
       data: {
@@ -190,7 +197,7 @@ export class AnchoringReconciliationService
     if (batch.status === AnchorStatus.PENDING) {
       await this.recoverClaimedReservation(batch, processingToken);
     } else {
-      await this.reconcileClaimedBatch(batch, processingToken, allowRebroadcast);
+      await this.reconcileClaimedBatch(batch, processingToken, allowRebroadcast, manualRebroadcast);
     }
     return true;
   }
@@ -228,15 +235,15 @@ export class AnchoringReconciliationService
       allowRebroadcast &&
       (batch.status !== AnchorStatus.SUBMITTED ||
         !batch.signedTransaction ||
-        batch.missingChecks < this.missingThreshold ||
-        batch.rebroadcastAttempts >= this.maxRebroadcasts)
+        batch.missingChecks < this.missingThreshold)
     )
       throw new ConflictException({
         code: 'ANCHOR_REBROADCAST_NOT_ALLOWED',
         message:
-          'Same-hash rebroadcast requires repeated missing observations and available retry budget.',
+          'Same-hash rebroadcast requires repeated missing observations and a saved signed transaction.',
       });
-    if (!(await this.claimAndReconcile(batch, new Date(), allowRebroadcast)))
+    // An explicit audited operator retry may exceed the automatic retry budget.
+    if (!(await this.claimAndReconcile(batch, new Date(), allowRebroadcast, allowRebroadcast)))
       throw new ConflictException({
         code: 'ANCHOR_BATCH_BUSY',
         message: 'A worker is already checking this batch.',
@@ -333,6 +340,7 @@ export class AnchoringReconciliationService
     batch: ReconciliationBatch,
     processingToken: string,
     allowRebroadcast: boolean,
+    manualRebroadcast: boolean,
   ): Promise<void> {
     if (!batch.txHash || !batch.merkleRoot) {
       await this.failBatch(
@@ -354,6 +362,27 @@ export class AnchoringReconciliationService
         requiredConfirmations: batch.requiredConfirmations,
       });
       const checkedAt = new Date();
+      if (
+        batch.status === AnchorStatus.CONFIRMED &&
+        observation.blockNumber == null &&
+        observation.failureCode !== 'ANCHOR_RECEIPT_NONCANONICAL'
+      ) {
+        // A load-balanced RPC returning null is not proof of a chain reorganization.
+        await this.prisma.anchorBatch.updateMany({
+          where: { id: batch.id, status: batch.status, processingToken },
+          data: {
+            lastCheckedAt: checkedAt,
+            nextCheckAt: this.nextCheckAt(checkedAt, batch.reconciliationAttempts),
+            monitorUntil: new Date(checkedAt.getTime() + this.monitorMs),
+            reconciliationAttempts: { increment: 1 },
+            processingToken: null,
+            processingLockedUntil: null,
+            errorMessage:
+              'Previously confirmed receipt is temporarily unavailable; retaining confirmed evidence pending a canonical check.',
+          },
+        });
+        return;
+      }
       const blockChanged = Boolean(
         batch.blockHash && observation.blockHash && batch.blockHash !== observation.blockHash,
       );
@@ -394,12 +423,30 @@ export class AnchoringReconciliationService
       if (
         observation.state === 'PENDING' &&
         observation.anchoredBatch === null &&
-        checkedAt.getTime() - batch.createdAt.getTime() >= this.pendingTimeoutMs &&
+        checkedAt.getTime() - (batch.submittedAt ?? batch.createdAt).getTime() >=
+          this.pendingTimeoutMs &&
         (await this.blockchainService.isTransactionMissing(batch.txHash))
       ) {
-        await this.handleMissingTransaction(batch, processingToken, checkedAt, allowRebroadcast);
+        await this.handleMissingTransaction(
+          batch,
+          processingToken,
+          checkedAt,
+          allowRebroadcast,
+          manualRebroadcast,
+        );
         return;
       }
+      this.logger.log(
+        JSON.stringify({
+          event: 'ANCHOR_RECONCILIATION',
+          batchId: batch.id,
+          txHash: batch.txHash,
+          nonce: batch.walletNonce?.toString(),
+          state: observation.state,
+          confirmations: observation.confirmations,
+          blockNumber: observation.blockNumber?.toString(),
+        }),
+      );
       const sharedData = {
         observedConfirmations: observation.confirmations,
         blockNumber: observation.blockNumber,
@@ -488,11 +535,13 @@ export class AnchoringReconciliationService
           ...sharedData,
           nextCheckAt: this.nextCheckAt(checkedAt, batch.reconciliationAttempts),
           failureCode:
-            checkedAt.getTime() - batch.createdAt.getTime() >= this.pendingTimeoutMs
+            checkedAt.getTime() - (batch.submittedAt ?? batch.createdAt).getTime() >=
+            this.pendingTimeoutMs
               ? 'ANCHOR_PENDING_TOO_LONG'
               : null,
           errorMessage:
-            checkedAt.getTime() - batch.createdAt.getTime() >= this.pendingTimeoutMs
+            checkedAt.getTime() - (batch.submittedAt ?? batch.createdAt).getTime() >=
+            this.pendingTimeoutMs
               ? 'The transaction is still pending or awaiting enough confirmations. No new transaction has been created.'
               : null,
         },
@@ -535,8 +584,13 @@ export class AnchoringReconciliationService
     processingToken: string,
     now: Date,
     allowRebroadcast: boolean,
+    manualRebroadcast: boolean,
   ): Promise<void> {
     const missingChecks = (batch.missingChecks ?? 0) + 1;
+    const attempts = batch.rebroadcastAttempts ?? 0;
+    const lastAttempt = batch.lastBroadcastAttemptAt ?? batch.submittedAt ?? batch.createdAt;
+    const recoveryDueAt = new Date(lastAttempt.getTime() + this.rebroadcastCooldownMs);
+    const automaticRecoveryDue = this.maxRebroadcasts > 0 && now >= recoveryDueAt;
     const data: Prisma.AnchorBatchUpdateManyMutationInput = {
       missingChecks,
       lastCheckedAt: now,
@@ -553,7 +607,25 @@ export class AnchoringReconciliationService
         batch.executorAddress && batch.walletNonce != null
           ? await this.blockchainService.getWalletTransactionCount('latest', batch.executorAddress)
           : null;
-      if (latestNonce !== null && latestNonce > batch.walletNonce!) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'ANCHOR_TRANSACTION_MISSING',
+          batchId: batch.id,
+          txHash: batch.txHash,
+          nonce: batch.walletNonce?.toString(),
+          latestNonce: latestNonce?.toString(),
+          missingChecks,
+          rebroadcastAttempts: batch.rebroadcastAttempts,
+        }),
+      );
+      if (latestNonce === null) {
+        data.failureCode = 'ANCHOR_MANUAL_REVIEW_REQUIRED';
+        data.errorMessage = 'Wallet nonce metadata is incomplete. No transaction was rebroadcast.';
+      } else if (latestNonce < batch.walletNonce!) {
+        data.failureCode = 'ANCHOR_NONCE_GAP';
+        data.errorMessage =
+          'An earlier wallet nonce has not been mined. Reconcile it first; the saved transaction and rebroadcast budget are preserved.';
+      } else if (latestNonce > batch.walletNonce!) {
         const replacement = await this.blockchainService.findMinedTransactionByNonce(
           batch.executorAddress!,
           batch.walletNonce!,
@@ -586,15 +658,30 @@ export class AnchoringReconciliationService
       } else if (
         allowRebroadcast &&
         batch.signedTransaction &&
-        (batch.rebroadcastAttempts ?? 0) < this.maxRebroadcasts
+        (manualRebroadcast || attempts < this.maxRebroadcasts || automaticRecoveryDue)
       ) {
         // Count before broadcasting, under the batch lease. Even a timeout consumes
-        // an attempt; restarts cannot create an unlimited gas/broadcast retry loop.
+        // an attempt. After the initial burst, the persisted last-attempt timestamp
+        // limits recovery to one identical-payload retry per cooldown across restarts.
         const reserved = await this.prisma.anchorBatch.updateMany({
           where: { id: batch.id, status: batch.status, processingToken },
           data: { rebroadcastAttempts: { increment: 1 }, lastBroadcastAttemptAt: now },
         });
         if (reserved.count !== 1) return;
+        this.logger.log(
+          JSON.stringify({
+            event: 'ANCHOR_REBROADCAST_SCHEDULED',
+            batchId: batch.id,
+            txHash: batch.txHash,
+            nonce: batch.walletNonce!.toString(),
+            mode: manualRebroadcast
+              ? 'MANUAL'
+              : attempts >= this.maxRebroadcasts
+                ? 'AUTOMATIC_RECOVERY'
+                : 'AUTOMATIC',
+            attempt: attempts + 1,
+          }),
+        );
         try {
           await this.blockchainService.broadcastSignedTransaction(
             batch.signedTransaction,
@@ -605,18 +692,37 @@ export class AnchoringReconciliationService
           data.errorMessage =
             'The exact saved transaction was rebroadcast with the same hash, nonce and fees.';
           data.broadcastAt = now;
+          data.transactionHistory = this.history(batch, {
+            kind: 'REBROADCAST_ACKNOWLEDGED',
+            txHash: batch.txHash,
+            nonce: batch.walletNonce!.toString(),
+            automaticRecovery: !manualRebroadcast && attempts >= this.maxRebroadcasts,
+            at: now.toISOString(),
+          });
         } catch {
           data.failureCode = 'ANCHOR_REBROADCAST_UNCERTAIN';
           data.errorMessage =
             'The RPC did not acknowledge the same-hash rebroadcast. Receipt checks will continue.';
+          data.transactionHistory = this.history(batch, {
+            kind: 'REBROADCAST_UNCERTAIN',
+            txHash: batch.txHash,
+            automaticRecovery: !manualRebroadcast && attempts >= this.maxRebroadcasts,
+            at: now.toISOString(),
+          });
         }
-      } else if (
-        !batch.signedTransaction ||
-        (batch.rebroadcastAttempts ?? 0) >= this.maxRebroadcasts
-      ) {
+      } else if (!batch.signedTransaction) {
         data.failureCode = 'ANCHOR_MANUAL_REVIEW_REQUIRED';
         data.errorMessage =
-          'Automatic rebroadcast is exhausted or this legacy batch has no durable signed payload. Operator review is required; no new transaction was created.';
+          'This legacy batch has no durable signed payload. Operator review is required; no new transaction was created.';
+      } else if (attempts >= this.maxRebroadcasts) {
+        data.failureCode =
+          this.maxRebroadcasts === 0
+            ? 'ANCHOR_AUTOMATIC_REBROADCAST_DISABLED'
+            : 'ANCHOR_REBROADCAST_COOLDOWN';
+        data.errorMessage =
+          this.maxRebroadcasts === 0
+            ? 'Automatic rebroadcast is disabled by configuration. Receipt checks continue.'
+            : `Same-hash automatic recovery is scheduled after ${recoveryDueAt.toISOString()}. Receipt checks continue; no admin action is required.`;
       }
     }
     await this.prisma.anchorBatch.updateMany({

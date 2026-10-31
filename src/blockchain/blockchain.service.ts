@@ -1,4 +1,4 @@
-import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ethers } from 'ethers';
 import { BlockchainEvidenceError } from './blockchain-evidence.error.js';
@@ -71,6 +71,7 @@ export interface AnchorTransactionObservation {
 
 @Injectable()
 export class BlockchainService {
+  private readonly logger = new Logger(BlockchainService.name);
   private readonly provider: ethers.JsonRpcProvider | null;
   private readonly wallet: ethers.Wallet | null;
   private readonly contract: ethers.Contract | null;
@@ -255,10 +256,12 @@ export class BlockchainService {
     }
     if (nonce > BigInt(Number.MAX_SAFE_INTEGER))
       throw new Error('Wallet nonce exceeds the safe range.');
+    const fees = await this.getAnchorFees(deployment.chainId);
     const transaction = await this.wallet!.populateTransaction({
       to: this.contractAddress!,
       data: this.registryInterface.encodeFunctionData('anchorBatch', [merkleRoot]),
       nonce: Number(nonce),
+      ...fees,
     });
     const feePerGas = transaction.maxFeePerGas ?? transaction.gasPrice;
     if (transaction.gasLimit == null || feePerGas == null) {
@@ -277,12 +280,87 @@ export class BlockchainService {
       });
     }
     const signedTransaction = await this.wallet!.signTransaction(transaction);
+    this.logger.log(
+      JSON.stringify({
+        event: 'ANCHOR_PREPARED',
+        txHash: ethers.keccak256(signedTransaction),
+        nonce: nonce.toString(),
+        chainId: deployment.chainId.toString(),
+        gasLimit: transaction.gasLimit?.toString(),
+        gasPrice: transaction.gasPrice?.toString(),
+        maxFeePerGas: transaction.maxFeePerGas?.toString(),
+        maxPriorityFeePerGas: transaction.maxPriorityFeePerGas?.toString(),
+        rpcAcknowledged: false,
+      }),
+    );
     return {
       ...deployment,
       txHash: ethers.keccak256(signedTransaction),
       walletNonce: nonce,
       signedTransaction,
     };
+  }
+
+  private async getAnchorFees(chainId: bigint): Promise<ethers.TransactionRequest> {
+    const [block, rpcFees] = await Promise.all([
+      this.provider!.getBlock('latest'),
+      this.provider!.getFeeData(),
+    ]);
+    if (!block) throw new ServiceUnavailableException({ code: 'BLOCKCHAIN_FEE_UNAVAILABLE' });
+    if (block.baseFeePerGas != null) {
+      let priority = rpcFees.maxPriorityFeePerGas;
+      let stationMax = 0n;
+      let source = 'rpc';
+      if (chainId === 80002n) {
+        try {
+          const response = await fetch('https://gasstation.polygon.technology/amoy', {
+            signal: AbortSignal.timeout(5_000),
+          });
+          if (!response.ok) throw new Error('Gas station unavailable');
+          const body = (await response.json()) as {
+            standard?: { maxPriorityFee?: unknown; maxFee?: unknown };
+          };
+          const toWei = (value: unknown): bigint => {
+            if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0)
+              throw new Error('Invalid gas station fee');
+            // Gas Station numbers are gwei and may have more than nine decimal places.
+            return BigInt(Math.ceil(value * 1e9));
+          };
+          const stationPriority = toWei(body.standard?.maxPriorityFee);
+          stationMax = toWei(body.standard?.maxFee);
+          if (stationMax < stationPriority) throw new Error('Invalid fee relationship');
+          priority = priority == null || stationPriority > priority ? stationPriority : priority;
+          source = 'amoy-gas-station+rpc';
+        } catch {
+          this.logger.warn('ANCHOR_GAS_STATION_UNAVAILABLE: falling back to RPC fee data.');
+          // eth_gasPrice is an additional dynamic signal when the priority-fee
+          // method is unsupported (ethers otherwise silently falls back to 1 gwei).
+          const gasPriceTip =
+            rpcFees.gasPrice == null ? 0n : rpcFees.gasPrice - block.baseFeePerGas;
+          if (priority == null || gasPriceTip > priority) priority = gasPriceTip;
+        }
+      }
+      if (priority != null && priority > 0n) {
+        const rpcMax = block.baseFeePerGas * 2n + priority;
+        const maxFeePerGas = stationMax > rpcMax ? stationMax : rpcMax;
+        this.logger.log(
+          JSON.stringify({
+            event: 'ANCHOR_FEE_SELECTED',
+            source,
+            baseFeePerGas: block.baseFeePerGas.toString(),
+            maxPriorityFeePerGas: priority.toString(),
+            maxFeePerGas: maxFeePerGas.toString(),
+          }),
+        );
+        return { type: 2, maxFeePerGas, maxPriorityFeePerGas: priority };
+      }
+    } else if (rpcFees.gasPrice != null && rpcFees.gasPrice > 0n) {
+      return { type: 0, gasPrice: rpcFees.gasPrice };
+    }
+    throw new ServiceUnavailableException({
+      code: 'BLOCKCHAIN_FEE_UNAVAILABLE',
+      message: 'No valid transaction fee is available.',
+    });
   }
 
   async broadcastSignedTransaction(
@@ -311,7 +389,23 @@ export class BlockchainService {
         'The durable transaction does not match the configured deployment or wallet.',
       );
     }
-    await this.provider!.broadcastTransaction(payload);
+    this.logger.log(
+      JSON.stringify({
+        event: 'ANCHOR_BROADCAST_ATTEMPT',
+        txHash: expectedHash,
+        nonce: transaction.nonce,
+      }),
+    );
+    const response = await this.provider!.broadcastTransaction(payload);
+    if (response.hash !== expectedHash)
+      throw new Error('RPC returned a different transaction hash.');
+    this.logger.log(
+      JSON.stringify({
+        event: 'ANCHOR_BROADCAST_ACKNOWLEDGED',
+        txHash: expectedHash,
+        nonce: transaction.nonce,
+      }),
+    );
   }
 
   async findMinedTransactionByNonce(executor: string, nonce: bigint): Promise<string | null> {
@@ -437,8 +531,22 @@ export class BlockchainService {
     }
 
     const receipt = await this.provider!.getTransactionReceipt(txHash);
+    this.logger.log(
+      JSON.stringify({
+        event: 'ANCHOR_RECEIPT_OBSERVED',
+        txHash,
+        present: receipt !== null,
+        blockNumber: receipt?.blockNumber,
+        status: receipt?.status,
+        gasUsed: receipt?.gasUsed.toString(),
+      }),
+    );
     if (!receipt) return this.pendingObservation();
-    if (!(await this.isCanonicalReceipt(receipt))) return this.pendingObservation();
+    if (!(await this.isCanonicalReceipt(receipt)))
+      return {
+        ...this.pendingObservation(),
+        failureCode: 'ANCHOR_RECEIPT_NONCANONICAL',
+      };
 
     const latestBlock = await this.provider!.getBlockNumber();
     const confirmations = Math.max(0, latestBlock - receipt.blockNumber + 1);

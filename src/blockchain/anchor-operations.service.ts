@@ -207,8 +207,7 @@ export class AnchorOperationsService {
         record.status === AnchorStatus.SUBMITTED &&
         !!record.signedTransaction &&
         record.missingChecks >=
-          (this.config.get<number>('BLOCKCHAIN_MISSING_CHECK_THRESHOLD') ?? 3) &&
-        record.rebroadcastAttempts < this.maxRebroadcasts,
+          (this.config.get<number>('BLOCKCHAIN_MISSING_CHECK_THRESHOLD') ?? 3),
     };
   }
 }

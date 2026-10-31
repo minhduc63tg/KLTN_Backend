@@ -1,5 +1,6 @@
 import { jest } from '@jest/globals';
 import { ethers } from 'ethers';
+import { Logger } from '@nestjs/common';
 import { BlockchainService } from './blockchain.service.js';
 
 describe('Hardhat run/reset isolation', () => {
@@ -13,6 +14,7 @@ describe('Hardhat run/reset isolation', () => {
   const getReceipt = jest.fn();
   function service(chain = 31337n) {
     return Object.assign(Object.create(BlockchainService.prototype), {
+      logger: new Logger('LocalChainTest'),
       provider: {
         getNetwork: async () => ({ chainId: chain }),
         send,
@@ -38,7 +40,7 @@ describe('Hardhat run/reset isolation', () => {
       if (method === 'eth_getTransactionCount') return '0x0';
       throw new Error('Unexpected RPC method.');
     });
-    broadcast.mockResolvedValue({});
+    broadcast.mockImplementation(async (payload: string) => ({ hash: ethers.keccak256(payload) }));
   });
 
   it('refreshes the runtime identity even when chain ID and registry address are reused', async () => {
