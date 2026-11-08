@@ -30,6 +30,10 @@ See [the Amoy setup and recovery guide](../HUONG_DAN_POLYGON_AMOY.md). Deploy th
 
 Historical local anchors remain in the database and do not block anchoring the same signed source/final PDF on a different chain/registry. New transactions establish a new anchoring time; they cannot restore lost local-chain timestamps. Recovery of missing evidence is explicit and owner-only, not triggered by a verification GET. See the guide for `release-missing`, verification reason codes and RPC log-range limits. The registry is already deployed on Amoy and the backend `.env` points to it; end-to-end testing on Amoy is still pending.
 
+## AI Contract Q&A
+
+Owners and registered signers can ask Gemini questions about a single document through `/api/v1/ai/chat/*`. Apply migration `20261108010000_ai_contract_chat` first. Optional settings (see `.env.example`): `GEMINI_CHAT_MODEL`, `GEMINI_CHAT_TIMEOUT_MS`, `AI_CHAT_RATE_LIMIT_COUNT`, `AI_CHAT_RATE_LIMIT_WINDOW_SECONDS`, `AI_CHAT_DAILY_LIMIT`. Answers are advisory, cite the source text and are not legal advice.
+
 ## Authentication and First Administrator
 
 Public authentication endpoints are available under `/api/v1/auth`. Refresh tokens are rotated and only their SHA-256 hashes are stored in `user_sessions`; passwords use Argon2id.

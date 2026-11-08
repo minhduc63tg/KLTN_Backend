@@ -2,6 +2,14 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-11-08 - AI Contract Q&A (Chat)
+
+- Added owner and registered-signer Q&A about one contract version or appendix: `GET/DELETE /ai/chat/thread` and `POST /ai/chat/messages`. Owners may ask about any version/appendix of their contract; signers only about the frozen signing version or a non-draft appendix they are assigned. Everyone else receives `404 AI_CHAT_DOCUMENT_NOT_FOUND`. Guests are intentionally excluded.
+- Each question re-downloads the stored file, verifies its SHA-256, and sends it (inline up to 8 MiB, Files API above) with structured context (status, dates, signer names/roles/status, stored extraction) and the last 10 messages to Gemini. Output is JSON `{answer, found, citations[]}`, validated and sanitized server-side. The system prompt forbids legal advice and treats document text as untrusted data.
+- Persistence: new `ai_conversations`/`ai_messages` tables (migration `20261108010000_ai_contract_chat`, one private thread per user and document, bound to the file hash; a changed hash starts a fresh thread). Audit events `AI_CHAT_MESSAGE_ASKED`/`AI_CHAT_THREAD_CLEARED` omit message content and `contractId`, so signer questions never appear in the owner's timeline.
+- Limits: 2000-character questions, 200 messages per thread, per-user window and daily rate limits via `RequestThrottleService` (`AI_CHAT_RATE_LIMIT_COUNT`, `AI_CHAT_RATE_LIMIT_WINDOW_SECONDS`, `AI_CHAT_DAILY_LIMIT`), `GEMINI_CHAT_MODEL`, `GEMINI_CHAT_TIMEOUT_MS`. Archived documents are read-only.
+- Validation: 44 suites / 459 backend tests and strict typecheck passed. **The migration has not been applied** to any database and no real Gemini call has been made; run `npm run prisma:migrate:deploy` and test manually with a real key.
+
 ## 2026-10-22 - Guest Final PDF Delivery and Scoped Receipt Access
 
 - Kept signing-complete notification distinct from durable final-PDF-ready delivery. Artifact-created audit events queue deduplicated guest pickup emails only after artifact persistence; existing outbox leases/retries/idempotency remain in use.

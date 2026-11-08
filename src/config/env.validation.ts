@@ -89,6 +89,10 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
   if (!PROVIDER_MODEL_PATTERN.test(geminiModel)) {
     throw new Error('Environment variable GEMINI_MODEL contains invalid characters.');
   }
+  const geminiChatModel = String(config.GEMINI_CHAT_MODEL ?? '').trim() || geminiModel;
+  if (!PROVIDER_MODEL_PATTERN.test(geminiChatModel)) {
+    throw new Error('Environment variable GEMINI_CHAT_MODEL contains invalid characters.');
+  }
 
   const cloudinaryKeys = ['CLOUD_NAME', 'CLOUD_API_KEY', 'CLOUD_API_SECRET'] as const;
   const cloudinaryConfigured = cloudinaryKeys.map(
@@ -225,6 +229,26 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       min: 250,
       max: 5_000,
     },
+    GEMINI_CHAT_TIMEOUT_MS: {
+      defaultValue: 60_000,
+      min: 10_000,
+      max: 300_000,
+    },
+    AI_CHAT_RATE_LIMIT_COUNT: {
+      defaultValue: 20,
+      min: 1,
+      max: 1_000,
+    },
+    AI_CHAT_RATE_LIMIT_WINDOW_SECONDS: {
+      defaultValue: 600,
+      min: 60,
+      max: 86_400,
+    },
+    AI_CHAT_DAILY_LIMIT: {
+      defaultValue: 200,
+      min: 1,
+      max: 10_000,
+    },
   } as const;
   const parsedIntegerSettings: Record<string, number> = {};
   for (const [key, limits] of Object.entries(integerSettings)) {
@@ -266,6 +290,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     ...(hasResendDomain ? { RESEND_DOMAIN: String(resendDomain).trim() } : {}),
     ...(hasGeminiApiKey ? { GEMINI_API_KEY: String(geminiApiKey).trim() } : {}),
     GEMINI_MODEL: geminiModel,
+    GEMINI_CHAT_MODEL: geminiChatModel,
     OTP_EXPOSE_IN_RESPONSE: exposeOtp,
     BLOCKCHAIN_RECONCILIATION_ENABLED: reconciliationEnabled,
     BLOCKCHAIN_NETWORK_KEY: config.BLOCKCHAIN_NETWORK_KEY ?? 'local',

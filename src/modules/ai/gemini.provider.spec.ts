@@ -7,7 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { FileState } from '@google/genai';
 import { jest } from '@jest/globals';
 import { CONTRACT_EXTRACTION_JSON_SCHEMA } from './dto/contract-extraction-response.dto.js';
-import { GeminiProvider } from './gemini.provider.js';
+import { CHAT_JSON_SCHEMA, GeminiProvider } from './gemini.provider.js';
 
 describe('GeminiProvider', () => {
   const validOutput = { documentTitle: 'Service Agreement' };
@@ -117,5 +117,89 @@ describe('GeminiProvider', () => {
     expect(client.files.delete).toHaveBeenCalledWith(
       expect.objectContaining({ name: 'files/source-1' }),
     );
+  });
+  describe('generateAnswer', () => {
+    const chatOutput = { answer: 'Có', found: true, citations: [] };
+    const chatInput = {
+      buffer: Buffer.from('%PDF-test'),
+      mimeType: 'application/pdf' as const,
+      displayName: 'contract',
+      question: 'Thời hạn là bao lâu?',
+      history: [{ role: 'USER' as const, content: 'Xin chào' }],
+      context: { contract: { code: 'CTR-1' } },
+    };
+
+    it('keeps unsupported constraints out of the chat schema', () => {
+      expect(JSON.stringify(CHAT_JSON_SCHEMA)).not.toMatch(/"(?:minLength|maxLength|maxItems)"/);
+    });
+
+    it('rejects chat when Gemini is not configured', async () => {
+      await expect(
+        new GeminiProvider(createConfig()).generateAnswer(chatInput),
+      ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    });
+
+    it('sends small documents inline with the chat model and never uploads them', async () => {
+      const client = createClient();
+      client.models.generateContent.mockResolvedValue({
+        text: JSON.stringify(chatOutput),
+        modelVersion: 'chat-model-001',
+      });
+      const provider = new GeminiProvider(
+        createConfig({ GEMINI_MODEL: 'base-model', GEMINI_CHAT_MODEL: 'chat-model' }),
+        client as never,
+      );
+
+      const result = await provider.generateAnswer(chatInput);
+
+      expect(result).toEqual({ output: chatOutput, model: 'chat-model-001' });
+      expect(client.files.upload).not.toHaveBeenCalled();
+      expect(client.files.delete).not.toHaveBeenCalled();
+      const request = client.models.generateContent.mock.calls[0]?.[0] as any;
+      expect(request.model).toBe('chat-model');
+      expect(request.config).toEqual(
+        expect.objectContaining({
+          responseMimeType: 'application/json',
+          responseJsonSchema: CHAT_JSON_SCHEMA,
+        }),
+      );
+      const parts = request.contents.parts;
+      expect(parts[0].inlineData.mimeType).toBe('application/pdf');
+      expect(parts[1].text).toContain('Thời hạn là bao lâu?');
+      expect(parts[1].text).toContain('Người dùng: Xin chào');
+    });
+
+    it('uploads large documents and deletes the temporary file', async () => {
+      const client = createClient();
+      client.models.generateContent.mockResolvedValue({ text: JSON.stringify(chatOutput) });
+      const provider = new GeminiProvider(createConfig(), client as never);
+
+      await provider.generateAnswer({ ...chatInput, buffer: Buffer.alloc(9 * 1024 * 1024) });
+
+      expect(client.files.upload).toHaveBeenCalledTimes(1);
+      expect(client.files.delete).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'files/source-1' }),
+      );
+    });
+
+    it('maps chat timeouts and invalid JSON to stable error codes', async () => {
+      const client = createClient();
+      const provider = new GeminiProvider(createConfig(), client as never);
+
+      client.models.generateContent.mockRejectedValue(
+        Object.assign(new Error('private detail'), { name: 'TimeoutError' }),
+      );
+      await expect(provider.generateAnswer(chatInput)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AI_CHAT_TIMEOUT' }),
+      });
+
+      client.models.generateContent.mockRejectedValue(new Error('boom'));
+      await expect(provider.generateAnswer(chatInput)).rejects.toMatchObject({
+        response: expect.objectContaining({ code: 'AI_CHAT_UNAVAILABLE' }),
+      });
+
+      client.models.generateContent.mockResolvedValue({ text: 'not-json' });
+      await expect(provider.generateAnswer(chatInput)).rejects.toBeInstanceOf(BadGatewayException);
+    });
   });
 });

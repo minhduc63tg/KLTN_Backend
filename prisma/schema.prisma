@@ -106,6 +106,20 @@ enum AnchorStatus {
   @@map("anchor_status")
 }
 
+enum AiChatDocumentType {
+  CONTRACT_VERSION
+  APPENDIX
+
+  @@map("ai_chat_document_type")
+}
+
+enum AiChatRole {
+  USER
+  ASSISTANT
+
+  @@map("ai_chat_role")
+}
+
 model User {
   id                          String               @id @default(uuid()) @db.Uuid
   email                       String               @unique @db.VarChar(320)
@@ -131,6 +145,7 @@ model User {
   publicVerifications         PublicVerification[] @relation("PublicVerificationCreator")
   passwordReset               PasswordResetToken?
   notifications               Notification[]
+  aiConversations             AiConversation[]
 
   @@map("users")
 }
@@ -195,6 +210,7 @@ model Contract {
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
   notifications        Notification[]
+  aiConversations      AiConversation[]
 
   @@index([createdBy])
   @@index([partnerId])
@@ -547,4 +563,37 @@ model PublicVerification {
 
   @@index([createdBy])
   @@map("public_verifications")
+}
+
+model AiConversation {
+  id           String                 @id @default(uuid()) @db.Uuid
+  userId       String                 @map("user_id") @db.Uuid
+  contractId   String                 @map("contract_id") @db.Uuid
+  documentType AiChatDocumentType     @map("document_type")
+  documentId   String                 @map("document_id") @db.Uuid
+  documentHash String                 @map("document_hash") @db.VarChar(66)
+  createdAt    DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contract     Contract               @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  messages     AiMessage[]
+
+  @@unique([userId, documentType, documentId])
+  @@index([contractId])
+  @@map("ai_conversations")
+}
+
+model AiMessage {
+  id             String         @id @default(uuid()) @db.Uuid
+  conversationId String         @map("conversation_id") @db.Uuid
+  role           AiChatRole
+  content        String         @db.Text
+  found          Boolean?
+  citations      Json?          @db.JsonB
+  model          String?        @db.VarChar(100)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("ai_messages")
 }

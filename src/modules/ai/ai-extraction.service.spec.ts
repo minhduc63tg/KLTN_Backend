@@ -130,7 +130,7 @@ describe('AiExtractionService', () => {
           contractId,
           fileHash,
           extractionRevision: 0,
-          contract: { createdBy: ownerId, status: ContractStatus.DRAFT, archivedAt: null },
+          contract: { createdBy: ownerId, archivedAt: null },
         }),
         data: {
           extractedData: expect.objectContaining({
@@ -195,7 +195,7 @@ describe('AiExtractionService', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('rejects non-draft contracts and corrupted stored bytes', async () => {
+  it('allows extraction for contracts past draft but rejects corrupted stored bytes', async () => {
     contractVersionFindFirst.mockResolvedValueOnce({
       id: versionId,
       contractId,
@@ -208,12 +208,6 @@ describe('AiExtractionService', () => {
         status: ContractStatus.PENDING_SIGNATURE,
       },
     });
-    await expect(
-      service.extractContractVersion(contractId, versionId, ownerId),
-    ).rejects.toMatchObject({
-      response: expect.objectContaining({ code: 'CONTRACT_NOT_EDITABLE' }),
-    });
-
     downloadDocument.mockResolvedValueOnce(Buffer.from('%PDF-corrupted'));
     await expect(
       service.extractContractVersion(contractId, versionId, ownerId),

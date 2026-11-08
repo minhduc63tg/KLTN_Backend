@@ -9,7 +9,6 @@ import { validateSync } from 'class-validator';
 import { PrismaService } from '../../database/prisma.service.js';
 import { assertNotArchived } from '../document-lifecycle/lifecycle-policy.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { ContractStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import { CloudinaryService } from '../users/cloudinary.service.js';
 import {
@@ -63,12 +62,6 @@ export class AiExtractionService {
       throw new NotFoundException({
         message: 'Contract version was not found.',
         code: 'CONTRACT_VERSION_NOT_FOUND',
-      });
-    }
-    if (version.contract.status !== ContractStatus.DRAFT) {
-      throw new ConflictException({
-        message: 'AI extraction can only update a draft contract.',
-        code: 'CONTRACT_NOT_EDITABLE',
       });
     }
     assertNotArchived(version.contract.archivedAt);
@@ -130,7 +123,6 @@ export class AiExtractionService {
           extractionRevision: version.extractionRevision,
           contract: {
             createdBy: ownerId,
-            status: ContractStatus.DRAFT,
             archivedAt: null,
           },
         },
