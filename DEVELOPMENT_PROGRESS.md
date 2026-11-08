@@ -69,7 +69,7 @@ This file tracks completed work, review checkpoints, and the next implementation
 
 ## 2026-10-19 — Amoy Preparation and Historical Anchor Recovery
 
-- Prepared Polygon Amoy (80002) configuration and guarded Hardhat deployment/readiness scripts; live deployment awaits a dedicated funded testnet wallet. The current backend `.env` is unchanged.
+- Polygon Amoy (80002) is now live: `ContractRegistry` deployed at `0xf394e6c954e745315d3f3c5d2ce72126f6abd12d` (deployment block 51527899) and the backend `.env` points to it. Guarded Hardhat deployment/readiness scripts remain. End-to-end anchoring/verification on Amoy is not yet recorded as tested.
 - Reservations now save network/registry/executor identity before broadcast. Duplicate checks and latest/verification lookups are scoped to the active chain/registry, retaining historical anchors on older networks.
 - Reconciliation excludes other deployments, pages event-log queries, and releases dropped transactions only after timeout and successful receipt/transaction checks. RPC errors remain retryable.
 - Owner-only `POST /blockchain/anchors/:id/release-missing` permits explicit recovery of disappeared confirmed transactions without deleting historical transaction/proof/confirmation metadata or sending a transaction itself.

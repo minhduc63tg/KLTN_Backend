@@ -6,12 +6,54 @@ import { PDFDocument, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
 import { HashingService } from '../hashing/hashing.service.js';
 
 const require = createRequire(import.meta.url);
-const REGULAR_FONT_PATH = require.resolve(
-  '@fontsource/noto-sans/files/noto-sans-latin-ext-400-normal.woff',
-);
-const BOLD_FONT_PATH = require.resolve(
-  '@fontsource/noto-sans/files/noto-sans-latin-ext-700-normal.woff',
-);
+// Each Fontsource subset covers a different Unicode range (basic Latin, Latin Extended,
+// Vietnamese), so text must be drawn with whichever subset actually contains each glyph.
+const FONT_SUBSETS = ['latin', 'vietnamese', 'latin-ext'] as const;
+const fontPath = (subset: string, weight: 400 | 700): string =>
+  require.resolve(`@fontsource/noto-sans/files/noto-sans-${subset}-${weight}-normal.woff`);
+
+class FontStack {
+  private readonly sets: Set<number>[];
+
+  constructor(private readonly fonts: PDFFont[]) {
+    this.sets = fonts.map((font) => new Set(font.getCharacterSet()));
+  }
+
+  private segments(text: string): Array<{ font: PDFFont; text: string }> {
+    const result: Array<{ font: PDFFont; text: string }> = [];
+    for (const char of text.normalize('NFC')) {
+      const codePoint = char.codePointAt(0) ?? 0;
+      const index = this.sets.findIndex((set) => set.has(codePoint));
+      // Unknown glyphs fall back to '?' instead of rendering a missing-glyph box.
+      const resolved = index === -1 ? this.sets.findIndex((set) => set.has(63)) : index;
+      const font = this.fonts[Math.max(resolved, 0)];
+      const out = index === -1 ? '?' : char;
+      const last = result[result.length - 1];
+      if (last && last.font === font) last.text += out;
+      else result.push({ font, text: out });
+    }
+    return result;
+  }
+
+  widthOfTextAtSize(text: string, size: number): number {
+    return this.segments(text).reduce(
+      (total, segment) => total + segment.font.widthOfTextAtSize(segment.text, size),
+      0,
+    );
+  }
+
+  draw(
+    page: PDFPage,
+    text: string,
+    options: { x: number; y: number; size: number; color?: ReturnType<typeof rgb> },
+  ): void {
+    let x = options.x;
+    for (const segment of this.segments(text)) {
+      page.drawText(segment.text, { ...options, x, font: segment.font });
+      x += segment.font.widthOfTextAtSize(segment.text, options.size);
+    }
+  }
+}
 
 export interface FinalPdfSignatureInput {
   signerId: string;
@@ -58,12 +100,15 @@ export class FinalPdfService {
     await this.appendSource(pdf, input.sourceBytes);
     await this.attachExactSource(pdf, input.sourceBytes, input.generatedAt);
     pdf.registerFontkit(fontkit);
-    const [regularBytes, boldBytes] = await Promise.all([
-      readFile(REGULAR_FONT_PATH),
-      readFile(BOLD_FONT_PATH),
-    ]);
-    const font = await pdf.embedFont(regularBytes, { subset: true });
-    const boldFont = await pdf.embedFont(boldBytes, { subset: true });
+    const loadStack = async (weight: 400 | 700): Promise<FontStack> => {
+      const embedded = await Promise.all(
+        FONT_SUBSETS.map(async (subset) =>
+          pdf.embedFont(await readFile(fontPath(subset, weight)), { subset: true }),
+        ),
+      );
+      return new FontStack(embedded);
+    };
+    const [font, boldFont] = await Promise.all([loadStack(400), loadStack(700)]);
     await this.appendSummaryPage(pdf, font, boldFont, input);
     for (const signature of input.signatures) {
       await this.appendSignaturePage(pdf, font, boldFont, signature);
@@ -138,8 +183,8 @@ export class FinalPdfService {
 
   private async appendSummaryPage(
     pdf: PDFDocument,
-    font: PDFFont,
-    boldFont: PDFFont,
+    font: FontStack,
+    boldFont: FontStack,
     input: FinalPdfInput,
   ): Promise<void> {
     const page = pdf.addPage([595.28, 841.89]);
@@ -173,8 +218,8 @@ export class FinalPdfService {
 
   private async appendSignaturePage(
     pdf: PDFDocument,
-    font: PDFFont,
-    boldFont: PDFFont,
+    font: FontStack,
+    boldFont: FontStack,
     signature: FinalPdfSignatureInput,
   ): Promise<void> {
     const page = pdf.addPage([595.28, 841.89]);
@@ -226,12 +271,12 @@ export class FinalPdfService {
     });
   }
 
-  private drawLine(page: PDFPage, font: PDFFont, size: number, text: string, y: number): number {
-    page.drawText(text, { x: 54, y, size, font, color: rgb(0.08, 0.12, 0.2) });
+  private drawLine(page: PDFPage, font: FontStack, size: number, text: string, y: number): number {
+    font.draw(page, text, { x: 54, y, size, color: rgb(0.08, 0.12, 0.2) });
     return y - size - 6;
   }
 
-  private drawWrapped(page: PDFPage, font: PDFFont, size: number, text: string, y: number): number {
+  private drawWrapped(page: PDFPage, font: FontStack, size: number, text: string, y: number): number {
     const maxWidth = page.getWidth() - 108;
     const words = text.split(' ');
     let line = '';
@@ -240,12 +285,12 @@ export class FinalPdfService {
       if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
         line = candidate;
       } else {
-        page.drawText(line, { x: 54, y, size, font });
+        font.draw(page, line, { x: 54, y, size });
         y -= size + 4;
         line = word;
       }
     }
-    if (line) page.drawText(line, { x: 54, y, size, font });
+    if (line) font.draw(page, line, { x: 54, y, size });
     return y - size - 4;
   }
 }

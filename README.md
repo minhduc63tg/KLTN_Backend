@@ -28,7 +28,7 @@ The API is exposed at `http://localhost:3000/api/v1`; Swagger is available at `h
 
 See [the Amoy setup and recovery guide](../HUONG_DAN_POLYGON_AMOY.md). Deploy the registry from `KLTN-Blockchain` first, then merge its printed chain/registry/deployment metadata into the existing backend `.env` along with the dedicated testnet wallet key. Do not replace database/authentication configuration or reuse public Hardhat keys. Amoy is Chain ID `80002` and uses test POL for gas.
 
-Historical local anchors remain in the database and do not block anchoring the same signed source/final PDF on a different chain/registry. New transactions establish a new anchoring time; they cannot restore lost local-chain timestamps. Recovery of missing evidence is explicit and owner-only, not triggered by a verification GET. See the guide for `release-missing`, verification reason codes and RPC log-range limits. The code is prepared; live deployment is still required.
+Historical local anchors remain in the database and do not block anchoring the same signed source/final PDF on a different chain/registry. New transactions establish a new anchoring time; they cannot restore lost local-chain timestamps. Recovery of missing evidence is explicit and owner-only, not triggered by a verification GET. See the guide for `release-missing`, verification reason codes and RPC log-range limits. The registry is already deployed on Amoy and the backend `.env` points to it; end-to-end testing on Amoy is still pending.
 
 ## Authentication and First Administrator
 
