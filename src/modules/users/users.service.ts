@@ -268,6 +268,33 @@ export class UsersService {
     return UserResponseDto.fromRecord(user);
   }
 
+  async removeAvatar(userId: string): Promise<UserResponseDto> {
+    const currentUser = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { avatarPublicId: true },
+    });
+    if (!currentUser) {
+      throw new NotFoundException({ message: 'User was not found.', code: 'USER_NOT_FOUND' });
+    }
+
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data: { avatarUrl: null, avatarPublicId: null },
+      select: publicUserSelect,
+    });
+
+    if (currentUser.avatarPublicId) {
+      try {
+        await this.cloudinaryService.deleteImage(currentUser.avatarPublicId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown Cloudinary error.';
+        console.warn(`Avatar cleanup failed for user ${userId}: ${message}`);
+      }
+    }
+
+    return UserResponseDto.fromRecord(user);
+  }
+
   async updateProfile(id: string, dto: UpdateProfileDto): Promise<UserResponseDto> {
     if (dto.fullName === undefined && dto.phone === undefined) {
       throw new BadRequestException({

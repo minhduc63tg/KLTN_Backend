@@ -99,3 +99,49 @@ describe('UsersService registration OTP persistence', () => {
     });
   });
 });
+
+describe('UsersService avatar removal', () => {
+  const findUnique = jest.fn<(args: unknown) => Promise<unknown>>();
+  const update = jest.fn<(args: unknown) => Promise<unknown>>();
+  const deleteImage = jest.fn<(publicId: string) => Promise<void>>();
+  const prisma = { user: { findUnique, update } } as unknown as PrismaService;
+  const service = new UsersService(prisma, { deleteImage } as unknown as CloudinaryService);
+  const record = {
+    id: 'user-id',
+    email: 'user@example.com',
+    phone: null,
+    avatarUrl: null,
+    fullName: 'Test User',
+    role: 'USER',
+    createdAt: new Date('2026-09-23T12:00:00.000Z'),
+    updatedAt: new Date('2026-09-23T12:00:00.000Z'),
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('clears the stored avatar and deletes the Cloudinary image', async () => {
+    findUnique.mockResolvedValue({ avatarPublicId: 'KLTN/profiles/old' });
+    update.mockResolvedValue(record);
+    deleteImage.mockResolvedValue(undefined);
+
+    const result = await service.removeAvatar('user-id');
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { avatarUrl: null, avatarPublicId: null } }),
+    );
+    expect(deleteImage).toHaveBeenCalledWith('KLTN/profiles/old');
+    expect(result.avatarUrl).toBeNull();
+  });
+
+  it('keeps the account update when Cloudinary cleanup fails', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    findUnique.mockResolvedValue({ avatarPublicId: 'KLTN/profiles/old' });
+    update.mockResolvedValue(record);
+    deleteImage.mockRejectedValue(new Error('boom'));
+
+    await expect(service.removeAvatar('user-id')).resolves.toMatchObject({ id: 'user-id' });
+    warn.mockRestore();
+  });
+});

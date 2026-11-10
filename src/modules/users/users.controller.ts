@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   FileTypeValidator,
   Get,
   MaxFileSizeValidator,
@@ -68,6 +69,13 @@ export class UsersController {
     file: Express.Multer.File,
   ): Promise<UserResponseDto> {
     return this.usersService.uploadAvatar(user.id, file);
+  }
+
+  @Delete('me/avatar')
+  @ApiOperation({ summary: 'Remove the current profile avatar' })
+  @ApiOkResponse({ type: UserResponseDto })
+  removeAvatar(@CurrentUser() user: AuthenticatedUser): Promise<UserResponseDto> {
+    return this.usersService.removeAvatar(user.id);
   }
 
   @Get()
