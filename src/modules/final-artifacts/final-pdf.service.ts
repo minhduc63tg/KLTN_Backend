@@ -1,58 +1,15 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import fontkit from '@pdf-lib/fontkit';
-import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { PDFDocument, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, rgb, type PDFPage } from 'pdf-lib';
+import { addEmptySignatureFields } from '../digital-signature/pdf/pades-pdf.js';
+import { FontStack } from '../digital-signature/pdf/pdf-font-stack.js';
 import { HashingService } from '../hashing/hashing.service.js';
 
-const require = createRequire(import.meta.url);
-// Each Fontsource subset covers a different Unicode range (basic Latin, Latin Extended,
-// Vietnamese), so text must be drawn with whichever subset actually contains each glyph.
-const FONT_SUBSETS = ['latin', 'vietnamese', 'latin-ext'] as const;
-const fontPath = (subset: string, weight: 400 | 700): string =>
-  require.resolve(`@fontsource/noto-sans/files/noto-sans-${subset}-${weight}-normal.woff`);
+export const PADES_FORMAT_VERSION = 'PADES_V1';
+/** Box on each signer page that receives the visible PAdES signature appearance. */
+const SIGNATURE_FIELD_RECT: [number, number, number, number] = [54, 440, 420, 210];
 
-class FontStack {
-  private readonly sets: Set<number>[];
-
-  constructor(private readonly fonts: PDFFont[]) {
-    this.sets = fonts.map((font) => new Set(font.getCharacterSet()));
-  }
-
-  private segments(text: string): Array<{ font: PDFFont; text: string }> {
-    const result: Array<{ font: PDFFont; text: string }> = [];
-    for (const char of text.normalize('NFC')) {
-      const codePoint = char.codePointAt(0) ?? 0;
-      const index = this.sets.findIndex((set) => set.has(codePoint));
-      // Unknown glyphs fall back to '?' instead of rendering a missing-glyph box.
-      const resolved = index === -1 ? this.sets.findIndex((set) => set.has(63)) : index;
-      const font = this.fonts[Math.max(resolved, 0)];
-      const out = index === -1 ? '?' : char;
-      const last = result[result.length - 1];
-      if (last && last.font === font) last.text += out;
-      else result.push({ font, text: out });
-    }
-    return result;
-  }
-
-  widthOfTextAtSize(text: string, size: number): number {
-    return this.segments(text).reduce(
-      (total, segment) => total + segment.font.widthOfTextAtSize(segment.text, size),
-      0,
-    );
-  }
-
-  draw(
-    page: PDFPage,
-    text: string,
-    options: { x: number; y: number; size: number; color?: ReturnType<typeof rgb> },
-  ): void {
-    let x = options.x;
-    for (const segment of this.segments(text)) {
-      page.drawText(segment.text, { ...options, x, font: segment.font });
-      x += segment.font.widthOfTextAtSize(segment.text, options.size);
-    }
-  }
+export function signatureFieldName(signerId: string): string {
+  return `Signature_${signerId}`;
 }
 
 export interface FinalPdfSignatureInput {
@@ -65,6 +22,25 @@ export interface FinalPdfSignatureInput {
   sourceDocumentHash: string;
   signatureImageHash: string;
   signatureBytes: Buffer;
+}
+
+export interface PadesBaseSignerInput {
+  signerId: string;
+  fullName: string;
+  email: string;
+  signerRole: string | null;
+  authorizationMethod: 'ACCOUNT_SESSION' | 'GUEST_OTP';
+}
+
+export interface PadesBaseInput {
+  documentType: 'CONTRACT' | 'APPENDIX';
+  documentId: string;
+  documentCode: string;
+  documentTitle: string;
+  sourceFileHash: string;
+  sourceBytes: Buffer;
+  generatedAt: Date;
+  signers: PadesBaseSignerInput[];
 }
 
 export interface FinalPdfInput {
@@ -99,16 +75,10 @@ export class FinalPdfService {
 
     await this.appendSource(pdf, input.sourceBytes);
     await this.attachExactSource(pdf, input.sourceBytes, input.generatedAt);
-    pdf.registerFontkit(fontkit);
-    const loadStack = async (weight: 400 | 700): Promise<FontStack> => {
-      const embedded = await Promise.all(
-        FONT_SUBSETS.map(async (subset) =>
-          pdf.embedFont(await readFile(fontPath(subset, weight)), { subset: true }),
-        ),
-      );
-      return new FontStack(embedded);
-    };
-    const [font, boldFont] = await Promise.all([loadStack(400), loadStack(700)]);
+    const [font, boldFont] = await Promise.all([
+      FontStack.embed(pdf, 400),
+      FontStack.embed(pdf, 700),
+    ]);
     await this.appendSummaryPage(pdf, font, boldFont, input);
     for (const signature of input.signatures) {
       await this.appendSignaturePage(pdf, font, boldFont, signature);
@@ -121,6 +91,93 @@ export class FinalPdfService {
       modificationDate: input.generatedAt,
     });
 
+    return Buffer.from(await pdf.save({ useObjectStreams: false }));
+  }
+
+  /**
+   * Unsigned base document for certificate-based signing: source pages, a summary page and one
+   * page per signer holding an empty signature field. Signers fill their field one by one with
+   * incremental PAdES updates, so nothing may be added to this document afterwards.
+   */
+  async createPadesBase(input: PadesBaseInput): Promise<Buffer> {
+    const pdf = await PDFDocument.create();
+    pdf.setTitle(`Signed ${input.documentType.toLowerCase()} ${input.documentCode}`);
+    pdf.setSubject(
+      'PAdES digital signatures made with certificates issued by the internal demo CA (chữ ký số dùng chứng thư do CA nội bộ cấp)',
+    );
+    pdf.setAuthor('Electronic Contract System');
+    pdf.setCreator('Electronic Contract Backend');
+    pdf.setProducer('pdf-lib');
+    pdf.setCreationDate(input.generatedAt);
+    pdf.setModificationDate(input.generatedAt);
+
+    await this.appendSource(pdf, input.sourceBytes);
+    await this.attachExactSource(pdf, input.sourceBytes, input.generatedAt);
+    const [font, boldFont] = await Promise.all([
+      FontStack.embed(pdf, 400),
+      FontStack.embed(pdf, 700),
+    ]);
+
+    const summary = pdf.addPage([595.28, 841.89]);
+    let y = this.drawLine(summary, boldFont, 18, 'SIGNED DOCUMENT', 790) - 8;
+    const values = [
+      ['Format', PADES_FORMAT_VERSION],
+      ['Document type', input.documentType],
+      ['Document ID', input.documentId],
+      ['Code', input.documentCode],
+      ['Title', input.documentTitle],
+      ['Prepared at', input.generatedAt.toISOString()],
+      ['Source SHA-256', input.sourceFileHash],
+      ['Signer count', String(input.signers.length)],
+    ];
+    for (const [label, value] of values) {
+      y = this.drawWrapped(summary, font, 10, `${label}: ${value}`, y) - 5;
+    }
+    this.drawWrapped(
+      summary,
+      font,
+      9,
+      'Each signer page carries a PAdES digital signature (chữ ký số dùng chứng thư do CA nội bộ cấp). Signatures are applied as incremental updates in signing order; validate them in a PDF reader after importing the internal demo CA root certificate. The exact source file is embedded as an attachment. The final PDF hash is anchored on the blockchain.',
+      y - 12,
+    );
+
+    const firstSignerPage = pdf.getPageCount();
+    for (const signer of input.signers) {
+      const page = pdf.addPage([595.28, 841.89]);
+      let lineY = this.drawLine(page, boldFont, 16, 'SIGNER', 790) - 8;
+      const signerValues = [
+        ['Signer ID', signer.signerId],
+        ['Name', signer.fullName],
+        ['Email', signer.email],
+        ['Role', signer.signerRole ?? ''],
+        [
+          'Authorization',
+          signer.authorizationMethod === 'ACCOUNT_SESSION'
+            ? 'Registered account session'
+            : 'Guest email OTP',
+        ],
+      ];
+      for (const [label, value] of signerValues) {
+        lineY = this.drawWrapped(page, font, 10, `${label}: ${value}`, lineY) - 4;
+      }
+      const [x, fieldY, width, height] = SIGNATURE_FIELD_RECT;
+      page.drawRectangle({
+        x: x - 1,
+        y: fieldY - 1,
+        width: width + 2,
+        height: height + 2,
+        borderColor: rgb(0.75, 0.75, 0.75),
+        borderWidth: 1,
+      });
+    }
+    addEmptySignatureFields(
+      pdf,
+      input.signers.map((signer, index) => ({
+        fieldName: signatureFieldName(signer.signerId),
+        pageIndex: firstSignerPage + index,
+        rect: SIGNATURE_FIELD_RECT,
+      })),
+    );
     return Buffer.from(await pdf.save({ useObjectStreams: false }));
   }
 
@@ -276,7 +333,13 @@ export class FinalPdfService {
     return y - size - 6;
   }
 
-  private drawWrapped(page: PDFPage, font: FontStack, size: number, text: string, y: number): number {
+  private drawWrapped(
+    page: PDFPage,
+    font: FontStack,
+    size: number,
+    text: string,
+    y: number,
+  ): number {
     const maxWidth = page.getWidth() - 108;
     const words = text.split(' ');
     let line = '';

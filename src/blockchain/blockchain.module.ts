@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
+import { DigitalSignatureModule } from '../modules/digital-signature/digital-signature.module.js';
 import { HashingModule } from '../modules/hashing/hashing.module.js';
 import { BlockchainService } from './blockchain.service.js';
 import { MerkleService } from './merkle.service.js';
@@ -14,7 +15,11 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard.js';
 import { RolesGuard } from '../common/guards/roles.guard.js';
 
 @Module({
-  imports: [PassportModule.register({ defaultStrategy: 'jwt' }), HashingModule],
+  imports: [
+    PassportModule.register({ defaultStrategy: 'jwt' }),
+    HashingModule,
+    DigitalSignatureModule,
+  ],
   controllers: [BlockchainController, AnchorOperationsController],
   providers: [
     BlockchainService,

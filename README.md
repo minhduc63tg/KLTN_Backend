@@ -84,8 +84,18 @@ Registered and guest signing endpoints accept `multipart/form-data` with a PNG/J
 atomically records evidence bound to the frozen source-document hash. Guest authorization
 continues to require the scoped OTP signing token.
 
-After the final signer completes, the backend generates a canonical `SIGNED_PDF_V1`, hashes
-and uploads it, and stores its immutable metadata. Owners can read or retry generation through:
+Each document records its `signatureFormat` when signing starts (`DOCUMENT_SIGNATURE_FORMAT`,
+default `PADES`); documents whose signing started earlier keep `LEGACY_EVIDENCE`.
+
+- `PADES` (`PADES_V1`): every signer adds a PAdES signature to the document's PDF at the moment
+  they sign — see "Certificate-based PDF Signatures" below. After the final signer, the latest
+  signed revision is registered as the final artifact as-is (no re-rendering or re-upload).
+- `LEGACY_EVIDENCE` (`SIGNED_PDF_V1`): after the final signer completes, the backend generates
+  an electronic-signature evidence PDF (source pages, signature images, evidence manifest);
+  it carries no certificate-based signature.
+
+In both cases the final PDF is hashed and its immutable metadata stored. Owners can read or
+retry generation through:
 
 ```text
 POST|GET /api/v1/contracts/:contractId/final-artifact
@@ -100,7 +110,12 @@ GET  /api/v1/blockchain/verify/final-artifact/:id
 POST /api/v1/blockchain/verify/final-artifact/:id/file
 ```
 
-The POST verification route accepts a PDF up to 50 MiB as multipart field `file`.
+The POST verification route accepts a PDF up to 50 MiB as multipart field `file`. For an
+uploaded PDF the response also contains `pdfSignatures` (one entry per PAdES signature) and
+`checks.pdfSignaturesValid`; `verified` is false when any signature is broken, untrusted, or
+followed by later changes, even if the file hash matches the anchor. The same applies to the
+public QR file check and the guest receipt verification. `pdfSignatures` only reports what is
+read from the uploaded file itself.
 The web final-artifact card provides separate actions for stored-hash verification and
 uploading the PDF held by the user. These actions report independent checks; verifying a
 stored hash alone does not verify a downloaded copy.
@@ -128,6 +143,57 @@ The QR is shared separately from the already-hashed PDF; it does not modify its 
 Stored raw
 documents and final artifacts currently use Cloudinary public secure URLs; replace this with
 authorized/signed delivery before production.
+
+## Certificate-based PDF Signatures (PAdES)
+
+Signatures are PAdES baseline signatures (`ETSI.CAdES.detached`) made with **certificates
+issued by the internal demo CA** ("chữ ký số dùng chứng thư do CA nội bộ cấp"). They are not
+issued by a licensed certification service provider; a PDF reader trusts them only after the
+demo root certificate is imported.
+
+- Level: `PADES_LEVEL=B-T` (default) adds an RFC 3161 signature time-stamp; `B-B` has none.
+  Only the SHA-256 of the signature value is sent to the TSA. `TSA_URL` (default
+  `http://timestamp.digicert.com`) is tried first; with `TSA_FALLBACK=local` the internal demo
+  TSA answers when it fails, with `none` the signing fails instead (`TSA_TIMEOUT_MS`).
+- Flow per signer, inside one READ COMMITTED transaction holding a per-document advisory lock
+  (also taken by decline): the first signer builds revision 0 (source pages, summary page, one
+  page per signer with an empty signature field); each signer then appends one incremental
+  update that fills their field (visible appearance with the signature image), signs the
+  ByteRange digest, uploads the new revision and records `signed_pdf_revisions` plus evidence
+  (`certificateSerial`, `padesLevel`, `timestampAt`, `signedRevisionHash`). On failure nothing
+  is recorded as signed and uploaded revisions are deleted.
+- The evidence manifest can no longer be embedded in the PDF (that would invalidate the
+  signatures); its canonical JSON is stored in the `FINAL_SIGNED_ARTIFACT_CREATED` audit log
+  and covered by `evidenceHash`.
+- Providers (`src/modules/digital-signature`): everything above depends only on the
+  `SigningProvider` interface, shaped after the Cloud Signature Consortium model
+  (credentials/list → credentials/info → credentials/authorize → signatures/signHash).
+  `SIGNING_PROVIDER=local` (default) uses `LocalKeystoreProvider`: certificates are issued on
+  first use (365 days per user, 30 days per guest signer row) and private keys are kept in
+  server-side PKCS#12 keystores whose passwords derive from `SIGNING_KEYSTORE_SECRET`.
+  `SIGNING_PROVIDER=remote-ca` binds `RemoteCAProvider`, a skeleton that throws
+  `REMOTE_CA_NOT_IMPLEMENTED`; no vendor endpoint is assumed.
+
+Setup:
+
+```bash
+# .env: SIGNING_KEYSTORE_SECRET (>= 32 chars, not a JWT secret), CA_DEMO_KEY_PASSPHRASE (>= 16)
+npm run pki:init            # writes pki/root-ca.crt, encrypted root/TSA keys (git-ignored)
+npm run prisma:migrate:deploy
+```
+
+`GET /api/v1/pki/root-ca.crt` downloads the demo root. In Adobe Acrobat Reader: Preferences →
+Signatures → Identities & Trusted Certificates → Trusted Certificates → Import, then Edit
+Trust → "Use this certificate as a trusted root". Re-running `pki:init --force` replaces the
+root; existing signer certificates are then re-issued on next use.
+
+Known limits of this demo setup: the server holds the signers' keys (authorization relies on
+the account session or guest OTP, not a PIN only the signer knows); certificates have no
+CRL/OCSP, so readers report that revocation could not be checked; signatures are not LTV
+enabled (PAdES-B-LT/B-LTA are out of scope).
+
+`npx tsx scripts/pades-spike.ts <dir>` produces a standalone two-signer sample (one DigiCert
+and one demo-TSA time-stamp) plus tampered/appended copies for manual checks.
 
 ## Reliable Blockchain Submission
 

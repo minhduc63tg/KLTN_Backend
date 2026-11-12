@@ -27,6 +27,7 @@ import {
   ContractStatus,
   FinalizationStatus,
   InvitationDeliveryStatus,
+  SignatureFormat,
   SignerStatus,
   SigningAuthorizationMethod,
 } from '../../generated/prisma/enums.js';
@@ -42,6 +43,10 @@ import type {
 import type { GuestSignDocumentDto } from './dto/sign-document.dto.js';
 import type { SignDocumentDto } from './dto/sign-document.dto.js';
 import { FinalArtifactsService } from '../final-artifacts/final-artifacts.service.js';
+import {
+  PadesSigningService,
+  type PadesSignResult,
+} from '../final-artifacts/pades-signing.service.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import {
   APPENDIX_MANAGEABLE_CONTRACT_STATUSES,
@@ -179,6 +184,21 @@ export interface SigningDocumentFile {
   fileName: string;
 }
 
+interface RecordSignatureParams {
+  signerId: string;
+  expectedStatus: SignerStatus;
+  signatureImageUrl: string;
+  signaturePublicId: string;
+  signatureImageHash: string;
+  authorizationMethod: SigningAuthorizationMethod;
+  requestEvidence: SigningRequestEvidence;
+}
+
+interface SignResult {
+  signer: SignerResponseDto;
+  completedTarget: CompletedSigningTarget | null;
+}
+
 @Injectable()
 export class SignersService {
   private readonly logger = new Logger(SignersService.name);
@@ -190,6 +210,7 @@ export class SignersService {
   private readonly invitationTtlHours: number;
   private readonly guestTokenExpiresIn: JwtSignOptions['expiresIn'];
   private readonly exposeOtpInResponse: boolean;
+  private readonly newDocumentSignatureFormat: SignatureFormat;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -199,6 +220,7 @@ export class SignersService {
     private readonly otpService: OtpService,
     private readonly hashingService: HashingService,
     private readonly finalArtifactsService: FinalArtifactsService,
+    private readonly padesSigningService?: PadesSigningService,
   ) {
     const masterSecret = this.configService.getOrThrow<string>('JWT_REFRESH_SECRET');
     this.otpHmacKey = createHmac('sha256', masterSecret).update('guest-otp-hmac-v1').digest();
@@ -217,6 +239,11 @@ export class SignersService {
       '10m',
     ) as JwtSignOptions['expiresIn'];
     this.exposeOtpInResponse = this.configService.get<boolean>('OTP_EXPOSE_IN_RESPONSE', false);
+    this.newDocumentSignatureFormat =
+      this.configService.get<string>('DOCUMENT_SIGNATURE_FORMAT', SignatureFormat.PADES) ===
+      SignatureFormat.LEGACY_EVIDENCE
+        ? SignatureFormat.LEGACY_EVIDENCE
+        : SignatureFormat.PADES;
   }
 
   async createForContract(
@@ -583,6 +610,7 @@ export class SignersService {
             data: {
               status: ContractStatus.PENDING_SIGNATURE,
               signingVersionId: version.id,
+              signatureFormat: this.newDocumentSignatureFormat,
             },
           });
           if (result.count !== 1) this.throwSigningStateChanged();
@@ -670,7 +698,10 @@ export class SignersService {
               archivedAt: null,
               contract: { status: { in: [...APPENDIX_MANAGEABLE_CONTRACT_STATUSES] } },
             },
-            data: { status: AppendixStatus.PENDING_SIGNATURE },
+            data: {
+              status: AppendixStatus.PENDING_SIGNATURE,
+              signatureFormat: this.newDocumentSignatureFormat,
+            },
           });
           if (result.count !== 1) this.throwSigningStateChanged();
           const signerCount = await transaction.contractSigner.count({ where: { appendixId } });
@@ -872,6 +903,7 @@ export class SignersService {
         signatureImageHash,
         SigningAuthorizationMethod.ACCOUNT_SESSION,
         requestEvidence,
+        file.buffer,
       );
     } catch (error) {
       await this.deleteUploadedSignature(uploaded.public_id);
@@ -925,6 +957,7 @@ export class SignersService {
         signatureImageHash,
         SigningAuthorizationMethod.GUEST_OTP,
         requestEvidence,
+        file.buffer,
       );
     } catch (error) {
       await this.deleteUploadedSignature(uploaded.public_id);
@@ -961,9 +994,18 @@ export class SignersService {
     reason: string,
     actor: { userId?: string; payload?: GuestSigningPayload },
   ): Promise<SignerResponseDto> {
+    // Same per-document lock as certificate-based signing, so a decline cannot interleave with
+    // a signer's in-flight PDF revision.
+    const lockTarget = this.padesSigningService
+      ? await this.prisma.contractSigner.findUnique({
+          where: { id: signerId },
+          select: { contractId: true, appendixId: true },
+        })
+      : null;
     try {
       return await this.prisma.$transaction(
         async (tx) => {
+          if (lockTarget) await this.padesSigningService!.lockDocument(tx, lockTarget);
           const signer = await tx.contractSigner.findUnique({
             where: { id: signerId },
             select: signingAssignmentSelect,
@@ -1102,156 +1144,258 @@ export class SignersService {
     signatureImageHash: string,
     authorizationMethod: SigningAuthorizationMethod,
     requestEvidence: SigningRequestEvidence,
-  ): Promise<{
-    signer: SignerResponseDto;
-    completedTarget: CompletedSigningTarget | null;
-  }> {
-    return this.prisma.$transaction(
-      async (transaction) => {
-        const signer = await transaction.contractSigner.findUnique({
-          where: { id: signerId },
-          select: {
-            ...signerSelect,
-            contract: {
-              select: {
-                status: true,
-                signingVersionId: true,
-                archivedAt: true,
-                expiryDate: true,
-                signingVersion: { select: { fileHash: true } },
+    signatureImage: Buffer,
+  ): Promise<SignResult> {
+    const params: RecordSignatureParams = {
+      signerId,
+      expectedStatus,
+      signatureImageUrl,
+      signaturePublicId,
+      signatureImageHash,
+      authorizationMethod,
+      requestEvidence,
+    };
+    const format = await this.prisma.contractSigner.findUnique({
+      where: { id: signerId },
+      select: {
+        contractId: true,
+        appendixId: true,
+        contract: { select: { signatureFormat: true } },
+        appendix: { select: { signatureFormat: true } },
+      },
+    });
+    const isPades =
+      (format?.appendixId
+        ? format.appendix?.signatureFormat
+        : format?.contract?.signatureFormat) === SignatureFormat.PADES;
+    if (!format || !isPades) {
+      return this.prisma.$transaction((transaction) => this.recordSignature(transaction, params), {
+        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+      });
+    }
+    const padesSigning = this.padesSigningService;
+    if (!padesSigning) throw new Error('PAdES signing is not available in this context.');
+
+    // READ COMMITTED + a per-document advisory lock: each statement sees the revision committed
+    // by the previous signer once the lock is granted (a SERIALIZABLE snapshot would not).
+    const target = { contractId: format.contractId, appendixId: format.appendixId };
+    const uploads: string[] = [];
+    try {
+      return await this.prisma.$transaction(
+        async (transaction) => {
+          await padesSigning.lockDocument(transaction, target);
+          return this.recordSignature(transaction, params, (signer, now) =>
+            padesSigning.sign(transaction, {
+              target,
+              signerId,
+              signingTime: now,
+              signatureImage,
+              authorization: {
+                method: authorizationMethod,
+                signerId,
+                userId: signer.userId ?? undefined,
+                authenticatedAt: now,
               },
-            },
-            appendix: { select: { status: true, fileHash: true, archivedAt: true } },
-          },
-        });
-        if (!signer) this.throwSignerNotFound();
-        this.assertSigningOpen(signer);
-        if (signer.status === SignerStatus.SIGNED) {
-          throw new ConflictException({
-            message: 'This signer has already signed.',
-            code: 'SIGNER_ALREADY_SIGNED',
-          });
-        }
-        if (signer.status !== expectedStatus) {
-          throw new ForbiddenException({
-            message: 'The signer has not completed the required authorization step.',
-            code: 'SIGNER_AUTHORIZATION_REQUIRED',
-          });
-        }
+              uploads,
+            }),
+          );
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted,
+          maxWait: 30_000,
+          timeout: 120_000,
+        },
+      );
+    } catch (error) {
+      await Promise.all(
+        uploads.map(async (publicId) => {
+          try {
+            await this.cloudinaryService.deleteDocument(publicId);
+          } catch {
+            // Storage cleanup is best-effort and must not hide the signing error.
+          }
+        }),
+      );
+      throw error;
+    }
+  }
 
-        const now = new Date();
-        const sourceDocumentHash = signer.appendixId
-          ? signer.appendix?.fileHash
-          : signer.contract.signingVersion?.fileHash;
-        if (!sourceDocumentHash) {
-          throw new ConflictException({
-            message: 'The frozen signing document hash is unavailable.',
-            code: 'SIGNING_DOCUMENT_HASH_UNAVAILABLE',
-          });
-        }
-        if (
-          !signer.documentViewedAt ||
-          signer.viewedDocumentHash?.toLowerCase() !== sourceDocumentHash.toLowerCase()
-        ) {
-          throw new ConflictException({
-            message: 'Open and review the frozen document before signing.',
-            code: 'SIGNING_DOCUMENT_NOT_ACKNOWLEDGED',
-          });
-        }
-        const result = await transaction.contractSigner.updateMany({
-          where: { id: signerId, status: expectedStatus },
-          data: {
-            status: SignerStatus.SIGNED,
-            signatureImageUrl: signatureImageUrl.trim(),
-            signedAt: now,
+  private async recordSignature(
+    transaction: Prisma.TransactionClient,
+    params: RecordSignatureParams,
+    applyPades?: (signer: { userId: string | null }, now: Date) => Promise<PadesSignResult>,
+  ): Promise<SignResult> {
+    const {
+      signerId,
+      expectedStatus,
+      signatureImageUrl,
+      signaturePublicId,
+      signatureImageHash,
+      authorizationMethod,
+      requestEvidence,
+    } = params;
+    const signer = await transaction.contractSigner.findUnique({
+      where: { id: signerId },
+      select: {
+        ...signerSelect,
+        contract: {
+          select: {
+            status: true,
+            signingVersionId: true,
+            archivedAt: true,
+            expiryDate: true,
+            signingVersion: { select: { fileHash: true } },
           },
-        });
-        if (result.count !== 1) this.throwSigningStateChanged();
+        },
+        appendix: { select: { status: true, fileHash: true, archivedAt: true } },
+      },
+    });
+    if (!signer) this.throwSignerNotFound();
+    this.assertSigningOpen(signer);
+    if (signer.status === SignerStatus.SIGNED) {
+      throw new ConflictException({
+        message: 'This signer has already signed.',
+        code: 'SIGNER_ALREADY_SIGNED',
+      });
+    }
+    if (signer.status !== expectedStatus) {
+      throw new ForbiddenException({
+        message: 'The signer has not completed the required authorization step.',
+        code: 'SIGNER_AUTHORIZATION_REQUIRED',
+      });
+    }
 
-        await transaction.signingEvidence.create({
-          data: {
-            signerId,
-            contractId: signer.contractId,
-            appendixId: signer.appendixId,
-            sourceDocumentHash,
-            signatureImageHash,
-            signaturePublicId,
-            authorizationMethod,
-            consentedAt: now,
-            ipAddress: requestEvidence.ipAddress?.slice(0, 64) ?? null,
-            userAgent: requestEvidence.userAgent?.slice(0, 1000) ?? null,
-          },
-        });
-        await transaction.auditLog.create({
-          data: {
-            entityType: signer.appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
-            entityId: signerId,
-            action: 'SIGNER_SIGNED',
-            actorId: signer.userId,
-            actorType:
-              authorizationMethod === SigningAuthorizationMethod.ACCOUNT_SESSION
-                ? 'REGISTERED_USER'
-                : 'GUEST',
-            metadata: {
-              contractId: signer.contractId,
-              appendixId: signer.appendixId,
-              sourceDocumentHash,
-              signatureImageHash,
-              authorizationMethod,
-              consentedAt: now.toISOString(),
-            },
-          },
-        });
+    const now = new Date();
+    const sourceDocumentHash = signer.appendixId
+      ? signer.appendix?.fileHash
+      : signer.contract.signingVersion?.fileHash;
+    if (!sourceDocumentHash) {
+      throw new ConflictException({
+        message: 'The frozen signing document hash is unavailable.',
+        code: 'SIGNING_DOCUMENT_HASH_UNAVAILABLE',
+      });
+    }
+    if (
+      !signer.documentViewedAt ||
+      signer.viewedDocumentHash?.toLowerCase() !== sourceDocumentHash.toLowerCase()
+    ) {
+      throw new ConflictException({
+        message: 'Open and review the frozen document before signing.',
+        code: 'SIGNING_DOCUMENT_NOT_ACKNOWLEDGED',
+      });
+    }
+    // Certificate-based signature first: if it fails, nothing is recorded as signed.
+    const pades = applyPades ? await applyPades(signer, now) : null;
+    const result = await transaction.contractSigner.updateMany({
+      where: { id: signerId, status: expectedStatus },
+      data: {
+        status: SignerStatus.SIGNED,
+        signatureImageUrl: signatureImageUrl.trim(),
+        signedAt: now,
+      },
+    });
+    if (result.count !== 1) this.throwSigningStateChanged();
 
-        const remaining = await transaction.contractSigner.count({
-          where: {
-            contractId: signer.contractId,
-            appendixId: signer.appendixId,
-            status: { not: SignerStatus.SIGNED },
+    await transaction.signingEvidence.create({
+      data: {
+        signerId,
+        contractId: signer.contractId,
+        appendixId: signer.appendixId,
+        sourceDocumentHash,
+        signatureImageHash,
+        signaturePublicId,
+        authorizationMethod,
+        consentedAt: now,
+        ipAddress: requestEvidence.ipAddress?.slice(0, 64) ?? null,
+        userAgent: requestEvidence.userAgent?.slice(0, 1000) ?? null,
+        ...(pades
+          ? {
+              signatureFieldName: pades.signatureFieldName,
+              certificateSerial: pades.certificateSerial,
+              signingCredentialId: pades.signingCredentialId,
+              padesLevel: pades.padesLevel,
+              timestampAt: pades.timestampAt,
+              signedRevisionHash: pades.signedRevisionHash,
+            }
+          : {}),
+      },
+    });
+    await transaction.auditLog.create({
+      data: {
+        entityType: signer.appendixId ? 'APPENDIX_SIGNER' : 'CONTRACT_SIGNER',
+        entityId: signerId,
+        action: 'SIGNER_SIGNED',
+        actorId: signer.userId,
+        actorType:
+          authorizationMethod === SigningAuthorizationMethod.ACCOUNT_SESSION
+            ? 'REGISTERED_USER'
+            : 'GUEST',
+        metadata: {
+          contractId: signer.contractId,
+          appendixId: signer.appendixId,
+          sourceDocumentHash,
+          signatureImageHash,
+          authorizationMethod,
+          consentedAt: now.toISOString(),
+          ...(pades
+            ? {
+                signatureFormat: SignatureFormat.PADES,
+                certificateSerial: pades.certificateSerial,
+                padesLevel: pades.padesLevel,
+                signedRevision: pades.revision,
+                signedRevisionHash: pades.signedRevisionHash,
+              }
+            : {}),
+        },
+      },
+    });
+
+    const remaining = await transaction.contractSigner.count({
+      where: {
+        contractId: signer.contractId,
+        appendixId: signer.appendixId,
+        status: { not: SignerStatus.SIGNED },
+      },
+    });
+    if (signer.appendixId) {
+      if (remaining === 0) {
+        await transaction.appendix.update({
+          where: { id: signer.appendixId },
+          data: {
+            status: AppendixStatus.SIGNED,
+            finalizationStatus: FinalizationStatus.PENDING,
+            finalizationError: null,
           },
         });
-        if (signer.appendixId) {
-          if (remaining === 0) {
-            await transaction.appendix.update({
-              where: { id: signer.appendixId },
-              data: {
-                status: AppendixStatus.SIGNED,
+      }
+    } else {
+      await transaction.contract.update({
+        where: { id: signer.contractId },
+        data: {
+          status: remaining === 0 ? ContractStatus.SIGNED : ContractStatus.PARTIALLY_SIGNED,
+          ...(remaining === 0
+            ? {
                 finalizationStatus: FinalizationStatus.PENDING,
                 finalizationError: null,
-              },
-            });
-          }
-        } else {
-          await transaction.contract.update({
-            where: { id: signer.contractId },
-            data: {
-              status: remaining === 0 ? ContractStatus.SIGNED : ContractStatus.PARTIALLY_SIGNED,
-              ...(remaining === 0
-                ? {
-                    finalizationStatus: FinalizationStatus.PENDING,
-                    finalizationError: null,
-                  }
-                : {}),
-            },
-          });
-        }
+              }
+            : {}),
+        },
+      });
+    }
 
-        const signed = await transaction.contractSigner.findUniqueOrThrow({
-          where: { id: signerId },
-          select: signerSelect,
-        });
-        return {
-          signer: SignerResponseDto.fromRecord(signed),
-          completedTarget:
-            remaining === 0
-              ? signer.appendixId
-                ? { appendixId: signer.appendixId }
-                : { contractId: signer.contractId }
-              : null,
-        };
-      },
-      { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
-    );
+    const signed = await transaction.contractSigner.findUniqueOrThrow({
+      where: { id: signerId },
+      select: signerSelect,
+    });
+    return {
+      signer: SignerResponseDto.fromRecord(signed),
+      completedTarget:
+        remaining === 0
+          ? signer.appendixId
+            ? { appendixId: signer.appendixId }
+            : { contractId: signer.contractId }
+          : null,
+    };
   }
 
   private assertSupportedSignature(buffer: Buffer): void {

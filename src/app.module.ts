@@ -15,6 +15,7 @@ import { SignersModule } from './modules/signers/signers.module.js';
 import { BlockchainModule } from './blockchain/blockchain.module.js';
 import { AiModule } from './modules/ai/ai.module.js';
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module.js';
+import { DigitalSignatureModule } from './modules/digital-signature/digital-signature.module.js';
 
 @Module({
   imports: [
@@ -37,6 +38,7 @@ import { AuditLogsModule } from './modules/audit-logs/audit-logs.module.js';
     AuditLogsModule,
     DocumentLifecycleModule,
     NotificationsModule,
+    DigitalSignatureModule,
   ],
 })
 export class AppModule {}

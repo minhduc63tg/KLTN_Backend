@@ -11,6 +11,10 @@ export interface SigningEvidenceRecord {
   ipAddress: string | null;
   userAgent: string | null;
   createdAt: Date;
+  /** Present for certificate-based (PADES) documents only. */
+  certificateSerial?: string | null;
+  padesLevel?: string | null;
+  timestampAt?: Date | null;
   signer: {
     fullName: string;
     email: string;
@@ -56,6 +60,18 @@ export class SigningEvidenceResponseDto {
   @ApiPropertyOptional({ nullable: true })
   userAgent!: string | null;
 
+  @ApiPropertyOptional({
+    nullable: true,
+    description: 'Serial of the signer certificate issued by the internal demo CA (PADES only).',
+  })
+  certificateSerial!: string | null;
+
+  @ApiPropertyOptional({ nullable: true, enum: ['B-B', 'B-T'] })
+  padesLevel!: string | null;
+
+  @ApiPropertyOptional({ nullable: true, format: 'date-time' })
+  timestampAt!: Date | null;
+
   static fromRecord(record: SigningEvidenceRecord): SigningEvidenceResponseDto {
     if (!record.signer.signedAt) throw new Error('Signing evidence requires a signed signer.');
     return {
@@ -71,6 +87,9 @@ export class SigningEvidenceResponseDto {
       signatureImageHash: record.signatureImageHash,
       ipAddress: record.ipAddress,
       userAgent: record.userAgent,
+      certificateSerial: record.certificateSerial ?? null,
+      padesLevel: record.padesLevel ?? null,
+      timestampAt: record.timestampAt ?? null,
     };
   }
 }

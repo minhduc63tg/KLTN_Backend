@@ -9,7 +9,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../../database/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { FinalizationStatus, SignerStatus } from '../../generated/prisma/enums.js';
+import { FinalizationStatus, SignatureFormat, SignerStatus } from '../../generated/prisma/enums.js';
 import { HashingService } from '../hashing/hashing.service.js';
 import { CloudinaryService } from '../users/cloudinary.service.js';
 import {
@@ -17,7 +17,12 @@ import {
   type FinalArtifactRecord,
   type SigningEvidenceRecord,
 } from './dto/final-artifact-response.dto.js';
-import { FinalPdfService, type FinalPdfSignatureInput } from './final-pdf.service.js';
+import {
+  FinalPdfService,
+  PADES_FORMAT_VERSION,
+  type FinalPdfSignatureInput,
+} from './final-pdf.service.js';
+import { documentKey } from './pades-signing.service.js';
 
 const artifactSelect = {
   id: true,
@@ -43,6 +48,11 @@ const evidenceSelect = {
   ipAddress: true,
   userAgent: true,
   createdAt: true,
+  signatureFieldName: true,
+  certificateSerial: true,
+  padesLevel: true,
+  timestampAt: true,
+  signedRevisionHash: true,
   signer: {
     select: {
       fullName: true,
@@ -57,6 +67,8 @@ const evidenceSelect = {
 interface ReadyDocument {
   targetType: 'CONTRACT' | 'APPENDIX';
   id: string;
+  contractId: string;
+  signatureFormat: SignatureFormat;
   code: string;
   title: string;
   createdBy: string;
@@ -66,6 +78,11 @@ interface ReadyDocument {
   evidence: Array<
     SigningEvidenceRecord & {
       signaturePublicId: string;
+      signatureFieldName: string | null;
+      certificateSerial: string | null;
+      padesLevel: string | null;
+      timestampAt: Date | null;
+      signedRevisionHash: string | null;
       signer: SigningEvidenceRecord['signer'] & { status: SignerStatus };
     }
   >;
@@ -288,6 +305,7 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
         code: true,
         title: true,
         createdBy: true,
+        signatureFormat: true,
         signingVersion: { select: { fileHash: true, filePublicId: true } },
         finalArtifact: { select: artifactSelect },
         signers: {
@@ -312,6 +330,8 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
     return {
       targetType: 'CONTRACT',
       id: contract.id,
+      contractId: contract.id,
+      signatureFormat: contract.signatureFormat,
       code: contract.code,
       title: contract.title,
       createdBy: contract.createdBy,
@@ -331,9 +351,11 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
       },
       select: {
         id: true,
+        contractId: true,
         code: true,
         title: true,
         createdBy: true,
+        signatureFormat: true,
         fileHash: true,
         filePublicId: true,
         finalArtifact: { select: artifactSelect },
@@ -352,6 +374,8 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
     return {
       targetType: 'APPENDIX',
       id: appendix.id,
+      contractId: appendix.contractId,
+      signatureFormat: appendix.signatureFormat,
       code: appendix.code,
       title: appendix.title,
       createdBy: appendix.createdBy,
@@ -377,6 +401,8 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
     if (document.artifact)
       return FinalArtifactResponseDto.fromRecord(document.artifact, document.evidence);
     this.assertReady(document);
+    if (document.signatureFormat === SignatureFormat.PADES)
+      return this.registerPadesArtifact(document);
 
     const artifactId = randomUUID();
     const generatedAt = new Date();
@@ -474,6 +500,102 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
     }
   }
 
+  /**
+   * PAdES documents are signed in place: the latest revision, carrying every signer's
+   * incremental signature, IS the final artifact. It is registered as-is (never re-rendered or
+   * re-uploaded), so the anchored hash is the hash of the file users validate in a PDF reader.
+   */
+  private async registerPadesArtifact(document: ReadyDocument): Promise<FinalArtifactResponseDto> {
+    const target = {
+      contractId: document.contractId,
+      appendixId: document.targetType === 'APPENDIX' ? document.id : null,
+    };
+    const revisions = await this.prisma.signedPdfRevision.findMany({
+      where: { documentKey: documentKey(target) },
+      orderBy: { revision: 'asc' },
+      select: { revision: true, signerId: true, fileUrl: true, filePublicId: true, fileHash: true },
+    });
+    const signedBy = new Set(revisions.flatMap((revision) => revision.signerId ?? []));
+    const latest = revisions[revisions.length - 1];
+    if (
+      !latest ||
+      revisions.length !== document.signerCount + 1 ||
+      document.evidence.some(
+        (evidence) =>
+          !signedBy.has(evidence.signerId) ||
+          !evidence.certificateSerial ||
+          !evidence.signedRevisionHash,
+      )
+    ) {
+      throw new ConflictException({
+        message: 'Every signer must have a certificate-based signature before finalization.',
+        code: 'PADES_SIGNATURES_INCOMPLETE',
+      });
+    }
+    const pdf = await this.cloudinaryService.downloadFinalArtifact(latest.filePublicId);
+    this.assertHash(pdf, latest.fileHash, 'SIGNED_PDF_REVISION_HASH_MISMATCH');
+
+    const artifactId = randomUUID();
+    const generatedAt = new Date();
+    const manifest = this.createEvidenceManifest(
+      document,
+      artifactId,
+      generatedAt,
+      PADES_FORMAT_VERSION,
+    );
+    const evidenceHash = this.hashingService.hashBuffer(
+      Buffer.from(JSON.stringify(manifest), 'utf8'),
+    );
+    try {
+      const artifact = await this.prisma.$transaction(async (transaction) => {
+        const created = await transaction.finalSignedArtifact.create({
+          data: {
+            id: artifactId,
+            ...(document.targetType === 'CONTRACT'
+              ? { contractId: document.id }
+              : { appendixId: document.id }),
+            sourceFileHash: document.sourceFileHash,
+            evidenceHash,
+            fileUrl: latest.fileUrl,
+            fileHash: latest.fileHash,
+            filePublicId: latest.filePublicId,
+            formatVersion: PADES_FORMAT_VERSION,
+            generatedAt,
+          },
+          select: artifactSelect,
+        });
+        await transaction.auditLog.create({
+          data: {
+            entityType: document.targetType,
+            entityId: document.id,
+            action: 'FINAL_SIGNED_ARTIFACT_CREATED',
+            actorType: 'SYSTEM',
+            metadata: {
+              artifactId,
+              sourceFileHash: document.sourceFileHash,
+              evidenceHash,
+              finalFileHash: latest.fileHash,
+              formatVersion: PADES_FORMAT_VERSION,
+              signedRevision: latest.revision,
+              // The manifest can no longer live inside the signed PDF (that would invalidate
+              // the signatures), so its canonical JSON is kept here; evidenceHash covers it.
+              evidenceManifest: JSON.parse(JSON.stringify(manifest)),
+            },
+          },
+        });
+        return created;
+      });
+      return FinalArtifactResponseDto.fromRecord(artifact, document.evidence);
+    } catch (error) {
+      // The PDF belongs to the revision history: never delete it here.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        const winner = await this.findArtifact(document);
+        if (winner) return FinalArtifactResponseDto.fromRecord(winner, document.evidence);
+      }
+      throw error;
+    }
+  }
+
   private assertReady(document: ReadyDocument): void {
     if (!document.sourceFilePublicId) {
       throw new ConflictException({
@@ -502,9 +624,14 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
     }
   }
 
-  private createEvidenceManifest(document: ReadyDocument, artifactId: string, generatedAt: Date) {
+  private createEvidenceManifest(
+    document: ReadyDocument,
+    artifactId: string,
+    generatedAt: Date,
+    formatVersion = 'SIGNED_PDF_V1',
+  ) {
     return {
-      formatVersion: 'SIGNED_PDF_V1',
+      formatVersion,
       artifactId,
       document: {
         type: document.targetType,
@@ -525,6 +652,15 @@ export class FinalArtifactsService implements OnApplicationBootstrap, OnApplicat
         signedAt: evidence.signer.signedAt!.toISOString(),
         sourceDocumentHash: evidence.sourceDocumentHash,
         signatureImageHash: evidence.signatureImageHash,
+        ...(formatVersion === PADES_FORMAT_VERSION
+          ? {
+              signatureFieldName: evidence.signatureFieldName,
+              certificateSerial: evidence.certificateSerial,
+              padesLevel: evidence.padesLevel,
+              timestampAt: evidence.timestampAt?.toISOString() ?? null,
+              signedRevisionHash: evidence.signedRevisionHash,
+            }
+          : {}),
         requestContextHash: this.hashingService.hashBuffer(
           Buffer.from(
             JSON.stringify({

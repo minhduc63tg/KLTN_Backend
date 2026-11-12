@@ -261,6 +261,59 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     parsedIntegerSettings[key] = value;
   }
 
+  const signingProvider = String(config.SIGNING_PROVIDER ?? 'local')
+    .trim()
+    .toLowerCase();
+  if (!['local', 'remote-ca'].includes(signingProvider)) {
+    throw new Error('SIGNING_PROVIDER must be local or remote-ca.');
+  }
+  const documentSignatureFormat = String(config.DOCUMENT_SIGNATURE_FORMAT ?? 'PADES')
+    .trim()
+    .toUpperCase();
+  if (!['PADES', 'LEGACY_EVIDENCE'].includes(documentSignatureFormat)) {
+    throw new Error('DOCUMENT_SIGNATURE_FORMAT must be PADES or LEGACY_EVIDENCE.');
+  }
+  const padesLevel = String(config.PADES_LEVEL ?? 'B-T')
+    .trim()
+    .toUpperCase();
+  if (!['B-B', 'B-T'].includes(padesLevel)) throw new Error('PADES_LEVEL must be B-B or B-T.');
+  const tsaUrl = String(config.TSA_URL ?? 'http://timestamp.digicert.com').trim();
+  if (tsaUrl !== 'none') {
+    let parsed: URL;
+    try {
+      parsed = new URL(tsaUrl);
+    } catch {
+      throw new Error('TSA_URL must be an HTTP(S) URL or none.');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw new Error('TSA_URL must be an HTTP(S) URL or none.');
+    }
+  }
+  const tsaFallback = String(config.TSA_FALLBACK ?? 'local')
+    .trim()
+    .toLowerCase();
+  if (!['local', 'none'].includes(tsaFallback))
+    throw new Error('TSA_FALLBACK must be local or none.');
+  const tsaTimeoutMs = Number(config.TSA_TIMEOUT_MS ?? 10_000);
+  if (!Number.isInteger(tsaTimeoutMs) || tsaTimeoutMs < 1_000 || tsaTimeoutMs > 60_000) {
+    throw new Error('TSA_TIMEOUT_MS must be an integer from 1000 to 60000.');
+  }
+  const keystoreSecret = config.SIGNING_KEYSTORE_SECRET;
+  if (keystoreSecret !== undefined && String(keystoreSecret).trim() !== '') {
+    const value = String(keystoreSecret).trim();
+    if (value.length < 32)
+      throw new Error('SIGNING_KEYSTORE_SECRET must be at least 32 characters.');
+    if (value === config.JWT_ACCESS_SECRET || value === config.JWT_REFRESH_SECRET) {
+      throw new Error('SIGNING_KEYSTORE_SECRET must differ from the JWT secrets.');
+    }
+  }
+  const caPassphrase = config.CA_DEMO_KEY_PASSPHRASE;
+  if (caPassphrase !== undefined && String(caPassphrase).trim() !== '') {
+    if (String(caPassphrase).trim().length < 16) {
+      throw new Error('CA_DEMO_KEY_PASSPHRASE must be at least 16 characters.');
+    }
+  }
+
   const exposeOtp = String(config.OTP_EXPOSE_IN_RESPONSE ?? 'false').toLowerCase() === 'true';
   if (config.NODE_ENV === 'production' && exposeOtp) {
     throw new Error('OTP_EXPOSE_IN_RESPONSE must be false in production.');
@@ -292,6 +345,13 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     GEMINI_MODEL: geminiModel,
     GEMINI_CHAT_MODEL: geminiChatModel,
     OTP_EXPOSE_IN_RESPONSE: exposeOtp,
+    SIGNING_PROVIDER: signingProvider,
+    DOCUMENT_SIGNATURE_FORMAT: documentSignatureFormat,
+    PADES_LEVEL: padesLevel,
+    TSA_URL: tsaUrl,
+    TSA_FALLBACK: tsaFallback,
+    TSA_TIMEOUT_MS: tsaTimeoutMs,
+    PKI_DIR: String(config.PKI_DIR ?? 'pki').trim() || 'pki',
     BLOCKCHAIN_RECONCILIATION_ENABLED: reconciliationEnabled,
     BLOCKCHAIN_NETWORK_KEY: config.BLOCKCHAIN_NETWORK_KEY ?? 'local',
     BLOCKCHAIN_DEPLOYMENT_ID: config.BLOCKCHAIN_DEPLOYMENT_ID ?? 'contract-registry-v1',

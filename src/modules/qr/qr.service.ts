@@ -1,4 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { PdfSignatureVerificationDto } from '../digital-signature/dto/pdf-signature-verification.dto.js';
+import {
+  PdfSignatureVerificationService,
+  pdfSignaturesVerdict,
+} from '../digital-signature/verify/pdf-signature-verification.service.js';
 import {
   ConflictException,
   Injectable,
@@ -37,6 +42,7 @@ export class QrService {
     private readonly verificationService: VerificationService,
     private readonly hashingService: HashingService,
     private readonly configService: ConfigService,
+    private readonly pdfSignatureVerification?: PdfSignatureVerificationService,
   ) {}
 
   async issueContractVersionCode(
@@ -266,12 +272,16 @@ export class QrService {
       });
     }
     const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
-    return this.verifyPublishedTarget(target, uploadedFileHash);
+    const pdfSignatures = isFinalPdf
+      ? ((await this.pdfSignatureVerification?.verify(fileBuffer)) ?? null)
+      : null;
+    return this.verifyPublishedTarget(target, uploadedFileHash, pdfSignatures);
   }
 
   private async verifyPublishedTarget(
     target: PublishedTarget,
     uploadedFileHash: string | null,
+    pdfSignatures: PdfSignatureVerificationDto | null = null,
   ): Promise<PublicVerificationResponseDto> {
     const result = await this.verificationService.verifyAnchorIntegrity(
       target.anchorTarget,
@@ -281,8 +291,9 @@ export class QrService {
       'PUBLIC_VERIFICATION_ANCHOR_NOT_FOUND',
     );
 
+    const pdfSignaturesValid = pdfSignaturesVerdict(pdfSignatures);
     return {
-      verified: result.verified,
+      verified: result.verified && pdfSignaturesValid !== false,
       blockchainStatus: result.blockchainStatus,
       chainId: result.chainId,
       configuredChainId: result.configuredChainId,
@@ -305,7 +316,9 @@ export class QrService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        pdfSignaturesValid,
       },
+      pdfSignatures,
     };
   }
 

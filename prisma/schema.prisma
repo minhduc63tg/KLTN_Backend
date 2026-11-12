@@ -72,6 +72,15 @@ enum FinalizationStatus {
   @@map("finalization_status")
 }
 
+/// How signatures are captured for a document. LEGACY_EVIDENCE = signature image + evidence pages;
+/// PADES = certificate-based PAdES signature per signer (certificates issued by the internal demo CA).
+enum SignatureFormat {
+  LEGACY_EVIDENCE
+  PADES
+
+  @@map("signature_format")
+}
+
 enum SigningAuthorizationMethod {
   ACCOUNT_SESSION
   GUEST_OTP
@@ -146,6 +155,7 @@ model User {
   passwordReset               PasswordResetToken?
   notifications               Notification[]
   aiConversations             AiConversation[]
+  signingCredentials          SigningCredential[]
 
   @@map("users")
 }
@@ -199,6 +209,7 @@ model Contract {
   finalizationStatus   FinalizationStatus   @default(NOT_STARTED) @map("finalization_status")
   finalizationAttempts Int                  @default(0) @map("finalization_attempts")
   finalizationError    String?              @map("finalization_error") @db.Text
+  signatureFormat      SignatureFormat      @default(LEGACY_EVIDENCE) @map("signature_format")
   createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
   partner              Partner?             @relation(fields: [partnerId], references: [id], onDelete: SetNull)
@@ -209,6 +220,7 @@ model Contract {
   signers              ContractSigner[]
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
+  signedPdfRevisions   SignedPdfRevision[]
   notifications        Notification[]
   aiConversations      AiConversation[]
 
@@ -260,6 +272,7 @@ model Appendix {
   finalizationStatus   FinalizationStatus   @default(NOT_STARTED) @map("finalization_status")
   finalizationAttempts Int                  @default(0) @map("finalization_attempts")
   finalizationError    String?              @map("finalization_error") @db.Text
+  signatureFormat      SignatureFormat      @default(LEGACY_EVIDENCE) @map("signature_format")
   createdBy            String               @map("created_by") @db.Uuid
   createdAt            DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt            DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -270,6 +283,7 @@ model Appendix {
   publicVerification   PublicVerification?
   signingEvidence      SigningEvidence[]
   finalArtifact        FinalSignedArtifact?
+  signedPdfRevisions   SignedPdfRevision[]
   notifications        Notification[]
 
   @@unique([contractId, code])
@@ -313,6 +327,7 @@ model ContractSigner {
   evidence                   SigningEvidence?
   notifications              Notification[]
   documentAccesses           GuestDocumentAccess[]
+  signingCredential          SigningCredential?
 
   @@index([contractId])
   @@index([appendixId])
@@ -334,6 +349,12 @@ model SigningEvidence {
   consentedAt         DateTime                   @map("consented_at") @db.Timestamptz(6)
   ipAddress           String?                    @map("ip_address") @db.VarChar(64)
   userAgent           String?                    @map("user_agent") @db.VarChar(1000)
+  signatureFieldName  String?                    @map("signature_field_name") @db.VarChar(100)
+  certificateSerial   String?                    @map("certificate_serial") @db.VarChar(64)
+  signingCredentialId String?                    @map("signing_credential_id") @db.Uuid
+  padesLevel          String?                    @map("pades_level") @db.VarChar(10)
+  timestampAt         DateTime?                  @map("timestamp_at") @db.Timestamptz(6)
+  signedRevisionHash  String?                    @map("signed_revision_hash") @db.VarChar(66)
   createdAt           DateTime                   @default(now()) @map("created_at") @db.Timestamptz(6)
   signer              ContractSigner             @relation(fields: [signerId], references: [id], onDelete: Cascade)
   contract            Contract                   @relation(fields: [contractId], references: [id], onDelete: Cascade)
@@ -387,6 +408,53 @@ model GuestDocumentAccess {
   @@unique([artifactId, signerId])
   @@index([signerId])
   @@map("guest_document_accesses")
+}
+
+/// Certificate + keystore used for certificate-based PDF signatures. With the internal demo CA
+/// (LOCAL_KEYSTORE) the PKCS#12 keystore is held by the server; a remote CA keeps only metadata.
+/// A credential belongs either to a registered user or to one guest signer row.
+model SigningCredential {
+  id             String          @id @default(uuid()) @db.Uuid
+  provider       String          @db.VarChar(50)
+  userId         String?         @map("user_id") @db.Uuid
+  signerId       String?         @unique @map("signer_id") @db.Uuid
+  subjectName    String          @map("subject_name") @db.VarChar(255)
+  email          String          @db.VarChar(320)
+  serialNumber   String          @unique @map("serial_number") @db.VarChar(64)
+  certificatePem String          @map("certificate_pem") @db.Text
+  keystore       Bytes?
+  keystoreSalt   Bytes?          @map("keystore_salt")
+  notBefore      DateTime        @map("not_before") @db.Timestamptz(6)
+  notAfter       DateTime        @map("not_after") @db.Timestamptz(6)
+  revokedAt      DateTime?       @map("revoked_at") @db.Timestamptz(6)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  user           User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  signer         ContractSigner? @relation(fields: [signerId], references: [id], onDelete: SetNull)
+
+  @@index([userId, revokedAt])
+  @@map("signing_credentials")
+}
+
+/// Every PDF revision of a PADES document: revision 0 is the unsigned base with empty signature
+/// fields, each later revision appends one signer's PAdES signature as an incremental update.
+model SignedPdfRevision {
+  id           String    @id @default(uuid()) @db.Uuid
+  documentKey  String    @map("document_key") @db.VarChar(80)
+  contractId   String    @map("contract_id") @db.Uuid
+  appendixId   String?   @map("appendix_id") @db.Uuid
+  revision     Int
+  signerId     String?   @map("signer_id") @db.Uuid
+  fileUrl      String    @map("file_url") @db.VarChar(2048)
+  filePublicId String    @map("file_public_id") @db.VarChar(500)
+  fileHash     String    @map("file_hash") @db.VarChar(66)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  contract     Contract  @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  appendix     Appendix? @relation(fields: [appendixId], references: [id], onDelete: Cascade)
+
+  @@unique([documentKey, revision])
+  @@index([contractId])
+  @@index([appendixId])
+  @@map("signed_pdf_revisions")
 }
 
 model AuditLog {
@@ -566,16 +634,16 @@ model PublicVerification {
 }
 
 model AiConversation {
-  id           String                 @id @default(uuid()) @db.Uuid
-  userId       String                 @map("user_id") @db.Uuid
-  contractId   String                 @map("contract_id") @db.Uuid
-  documentType AiChatDocumentType     @map("document_type")
-  documentId   String                 @map("document_id") @db.Uuid
-  documentHash String                 @map("document_hash") @db.VarChar(66)
-  createdAt    DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime               @updatedAt @map("updated_at") @db.Timestamptz(6)
-  user         User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
-  contract     Contract               @relation(fields: [contractId], references: [id], onDelete: Cascade)
+  id           String             @id @default(uuid()) @db.Uuid
+  userId       String             @map("user_id") @db.Uuid
+  contractId   String             @map("contract_id") @db.Uuid
+  documentType AiChatDocumentType @map("document_type")
+  documentId   String             @map("document_id") @db.Uuid
+  documentHash String             @map("document_hash") @db.VarChar(66)
+  createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime           @updatedAt @map("updated_at") @db.Timestamptz(6)
+  user         User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  contract     Contract           @relation(fields: [contractId], references: [id], onDelete: Cascade)
   messages     AiMessage[]
 
   @@unique([userId, documentType, documentId])

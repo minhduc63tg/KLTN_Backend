@@ -18,6 +18,11 @@ import type {
 } from './dto/blockchain-verification-metadata.dto.js';
 import { MerkleService } from './merkle.service.js';
 import type { MerkleProofStep } from './types/merkle-proof.type.js';
+import type { PdfSignatureVerificationDto } from '../modules/digital-signature/dto/pdf-signature-verification.dto.js';
+import {
+  PdfSignatureVerificationService,
+  pdfSignaturesVerdict,
+} from '../modules/digital-signature/verify/pdf-signature-verification.service.js';
 
 export type AnchorTargetWhere =
   | { contractVersionId: string; appendixId?: never }
@@ -52,6 +57,7 @@ export class VerificationService {
     private readonly merkleService: MerkleService,
     private readonly blockchainService: BlockchainService,
     private readonly hashingService: HashingService,
+    private readonly pdfSignatureVerification?: PdfSignatureVerificationService,
   ) {}
 
   async verifyContractVersion(
@@ -93,6 +99,11 @@ export class VerificationService {
     return this.verifyFinalArtifactHash(finalArtifactId, ownerId, null);
   }
 
+  /** PAdES signature report for an uploaded PDF; null when signature checking is unavailable. */
+  async inspectPdfSignatures(fileBuffer: Buffer): Promise<PdfSignatureVerificationDto | null> {
+    return (await this.pdfSignatureVerification?.verify(fileBuffer)) ?? null;
+  }
+
   async verifyFinalArtifactFile(
     finalArtifactId: string,
     ownerId: string,
@@ -100,7 +111,8 @@ export class VerificationService {
   ): Promise<FinalArtifactVerificationResponseDto> {
     this.hashingService.assertFinalPdf(fileBuffer);
     const uploadedFileHash = this.hashingService.hashBuffer(fileBuffer);
-    return this.verifyFinalArtifactHash(finalArtifactId, ownerId, uploadedFileHash);
+    const pdfSignatures = await this.inspectPdfSignatures(fileBuffer);
+    return this.verifyFinalArtifactHash(finalArtifactId, ownerId, uploadedFileHash, pdfSignatures);
   }
 
   private async verifyContractVersionHash(
@@ -210,6 +222,7 @@ export class VerificationService {
     finalArtifactId: string,
     ownerId: string,
     uploadedFileHash: string | null,
+    pdfSignatures: PdfSignatureVerificationDto | null = null,
   ): Promise<FinalArtifactVerificationResponseDto> {
     const artifact = await this.prisma.finalSignedArtifact.findFirst({
       where: {
@@ -238,9 +251,11 @@ export class VerificationService {
     const targetType = artifact.contractId ? 'CONTRACT' : 'APPENDIX';
     const documentId = artifact.contractId ?? artifact.appendixId;
     if (!documentId) throw new Error('A final artifact must have exactly one document target.');
+    const pdfSignaturesValid = pdfSignaturesVerdict(pdfSignatures);
 
     return {
-      verified: result.verified,
+      // A broken or post-edited PAdES signature fails verification even if hashes match.
+      verified: result.verified && pdfSignaturesValid !== false,
       blockchainStatus: result.blockchainStatus,
       chainId: result.chainId,
       configuredChainId: result.configuredChainId,
@@ -262,7 +277,9 @@ export class VerificationService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        pdfSignaturesValid,
       },
+      pdfSignatures,
     };
   }
 

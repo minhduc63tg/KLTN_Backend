@@ -1,5 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { BlockchainVerificationMetadataDto } from '../../../blockchain/dto/blockchain-verification-metadata.dto.js';
+import { PdfSignatureVerificationDto } from '../../digital-signature/dto/pdf-signature-verification.dto.js';
 
 export class PublicVerificationChecksDto {
   @ApiProperty({ nullable: true })
@@ -16,6 +17,13 @@ export class PublicVerificationChecksDto {
 
   @ApiProperty({ nullable: true })
   onChainRootMatches!: boolean | null;
+
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Uploaded final PDF only: every PAdES signature is valid and nothing follows the last one.',
+  })
+  pdfSignaturesValid!: boolean | null;
 }
 
 export class PublicVerificationResponseDto extends BlockchainVerificationMetadataDto {
@@ -60,4 +68,7 @@ export class PublicVerificationResponseDto extends BlockchainVerificationMetadat
 
   @ApiProperty({ type: PublicVerificationChecksDto })
   checks!: PublicVerificationChecksDto;
+
+  @ApiProperty({ type: PdfSignatureVerificationDto, nullable: true })
+  pdfSignatures!: PdfSignatureVerificationDto | null;
 }

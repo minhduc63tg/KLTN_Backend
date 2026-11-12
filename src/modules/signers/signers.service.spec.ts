@@ -7,6 +7,7 @@ import {
   AppendixStatus,
   ContractStatus,
   InvitationDeliveryStatus,
+  SignatureFormat,
   SignerStatus,
   SigningAuthorizationMethod,
 } from '../../generated/prisma/enums.js';
@@ -14,6 +15,7 @@ import { CloudinaryService } from '../users/cloudinary.service.js';
 import { OtpService } from '../auth/otp.service.js';
 import { FinalArtifactsService } from '../final-artifacts/final-artifacts.service.js';
 import { HashingService } from '../hashing/hashing.service.js';
+import type { PadesSigningService } from '../final-artifacts/pades-signing.service.js';
 import { SignersService } from './signers.service.js';
 
 describe('SignersService', () => {
@@ -99,10 +101,12 @@ describe('SignersService', () => {
   const uploadSignatureImage = jest.fn();
   const deleteSignatureImage = jest.fn();
   const downloadDocument = jest.fn();
+  const deleteDocument = jest.fn();
   const cloudinaryService = {
     uploadSignatureImage,
     deleteSignatureImage,
     downloadDocument,
+    deleteDocument,
   } as unknown as CloudinaryService;
   const ensureForTarget = jest.fn();
   const finalArtifactsService = {
@@ -333,6 +337,8 @@ describe('SignersService', () => {
       data: {
         status: ContractStatus.PENDING_SIGNATURE,
         signingVersionId: versionId,
+        // New signing sessions use certificate-based PAdES signatures by default.
+        signatureFormat: SignatureFormat.PADES,
       },
     });
     expect(auditLogCreate).toHaveBeenCalledWith({
@@ -414,7 +420,7 @@ describe('SignersService', () => {
           },
         },
       },
-      data: { status: AppendixStatus.PENDING_SIGNATURE },
+      data: { status: AppendixStatus.PENDING_SIGNATURE, signatureFormat: SignatureFormat.PADES },
     });
     expect(signerCount).toHaveBeenCalledWith({ where: { appendixId } });
     expect(contractUpdateMany.mock.invocationCallOrder[0]).toBeLessThan(
@@ -647,14 +653,12 @@ describe('SignersService', () => {
       contract: { status: ContractStatus.PARTIALLY_SIGNED, signingVersionId: versionId },
       appendix: null,
     };
-    signerFindUnique
-      .mockResolvedValueOnce(row)
-      .mockResolvedValueOnce({
-        ...row,
-        status: SignerStatus.DECLINED,
-        declinedAt: new Date(),
-        declineReason: 'Nội dung cần điều chỉnh',
-      });
+    signerFindUnique.mockResolvedValueOnce(row).mockResolvedValueOnce({
+      ...row,
+      status: SignerStatus.DECLINED,
+      declinedAt: new Date(),
+      declineReason: 'Nội dung cần điều chỉnh',
+    });
     const result = await service.declineAsRegistered(signerId, ownerId, 'Nội dung cần điều chỉnh');
     expect(result.status).toBe('DECLINED');
     expect(signerUpdateMany).toHaveBeenCalledWith(
@@ -704,16 +708,14 @@ describe('SignersService', () => {
   });
 
   it('requires a verified guest token for the exact signer and document', async () => {
-    jest
-      .mocked(jwtService.verifyAsync)
-      .mockResolvedValueOnce({
-        sub: 'wrong-signer',
-        signerId: 'wrong-signer',
-        contractId,
-        appendixId: null,
-        tokenType: 'guest-signing',
-        scope: 'document:sign',
-      });
+    jest.mocked(jwtService.verifyAsync).mockResolvedValueOnce({
+      sub: 'wrong-signer',
+      signerId: 'wrong-signer',
+      contractId,
+      appendixId: null,
+      tokenType: 'guest-signing',
+      scope: 'document:sign',
+    });
     await expect(
       service.declineAsGuest(signerId, 'guest-token', 'Nội dung cần điều chỉnh'),
     ).rejects.toMatchObject({ response: { code: 'GUEST_SIGNING_TOKEN_SCOPE_INVALID' } });
@@ -721,16 +723,14 @@ describe('SignersService', () => {
   });
 
   it('records a guest decline only after OTP and cancels only the appendix request', async () => {
-    jest
-      .mocked(jwtService.verifyAsync)
-      .mockResolvedValueOnce({
-        sub: signerId,
-        signerId,
-        contractId,
-        appendixId,
-        tokenType: 'guest-signing',
-        scope: 'document:sign',
-      });
+    jest.mocked(jwtService.verifyAsync).mockResolvedValueOnce({
+      sub: signerId,
+      signerId,
+      contractId,
+      appendixId,
+      tokenType: 'guest-signing',
+      scope: 'document:sign',
+    });
     const row = {
       ...baseSigner,
       appendixId,
@@ -858,5 +858,135 @@ describe('SignersService', () => {
     expect(auditLogCreate).toHaveBeenCalled();
     expect(ensureForTarget).toHaveBeenCalledWith({ contractId });
     expect(result.status).toBe(SignerStatus.SIGNED);
+  });
+  describe('certificate-based (PAdES) documents', () => {
+    const signature = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const sourceDocumentHash = `0x${'a'.repeat(64)}`;
+    const lockDocument = jest.fn();
+    const padesSign = jest.fn();
+    const padesService = new SignersService(
+      prisma,
+      configService,
+      jwtService,
+      cloudinaryService,
+      otpService,
+      new HashingService(),
+      finalArtifactsService,
+      { lockDocument, sign: padesSign } as unknown as PadesSigningService,
+    );
+    const evidenceCreate = jest.fn();
+    const txClient = () => ({
+      contractSigner: {
+        findUnique: jest.fn().mockResolvedValue({
+          ...baseSigner,
+          userId: ownerId,
+          documentViewedAt: new Date(),
+          viewedDocumentHash: sourceDocumentHash,
+          contract: {
+            status: ContractStatus.PENDING_SIGNATURE,
+            signingVersionId: versionId,
+            signingVersion: { fileHash: sourceDocumentHash },
+          },
+          appendix: null,
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(1),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({
+          ...baseSigner,
+          userId: ownerId,
+          status: SignerStatus.SIGNED,
+          signedAt: new Date(),
+        }),
+      },
+      signingEvidence: { create: evidenceCreate },
+      auditLog: { create: jest.fn() },
+      contract: { update: jest.fn() },
+    });
+
+    beforeEach(() => {
+      signerFindUnique.mockResolvedValue({
+        userId: ownerId,
+        contractId,
+        appendixId: null,
+        contract: { signatureFormat: SignatureFormat.PADES },
+        appendix: null,
+      });
+      uploadSignatureImage.mockResolvedValue({
+        secure_url: 'https://res.cloudinary.com/demo/image/upload/signature.png',
+        public_id: 'KLTN/signatures/signer',
+      });
+    });
+
+    const signNow = () =>
+      padesService.signAsRegistered(
+        signerId,
+        ownerId,
+        { consent: true },
+        { buffer: signature } as Express.Multer.File,
+        { ipAddress: '127.0.0.1', userAgent: 'Jest' },
+      );
+
+    it('signs inside a locked READ COMMITTED transaction and records certificate evidence', async () => {
+      const client = txClient();
+      transaction.mockImplementationOnce(async (callback: (c: unknown) => Promise<unknown>) =>
+        callback(client),
+      );
+      padesSign.mockResolvedValue({
+        revision: 1,
+        signatureFieldName: `Signature_${signerId}`,
+        certificateSerial: 'abc123',
+        signingCredentialId: 'credential-1',
+        padesLevel: 'B-B',
+        timestampAt: null,
+        signedRevisionHash: `0x${'b'.repeat(64)}`,
+      });
+
+      await signNow();
+
+      expect(transaction).toHaveBeenCalledWith(
+        expect.any(Function),
+        expect.objectContaining({ isolationLevel: 'ReadCommitted' }),
+      );
+      expect(lockDocument).toHaveBeenCalledWith(client, { contractId, appendixId: null });
+      expect(padesSign).toHaveBeenCalledWith(
+        client,
+        expect.objectContaining({
+          signerId,
+          signatureImage: signature,
+          authorization: expect.objectContaining({
+            method: SigningAuthorizationMethod.ACCOUNT_SESSION,
+            userId: ownerId,
+          }),
+        }),
+      );
+      expect(evidenceCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          certificateSerial: 'abc123',
+          padesLevel: 'B-B',
+          signatureFieldName: `Signature_${signerId}`,
+          signedRevisionHash: `0x${'b'.repeat(64)}`,
+        }),
+      });
+    });
+
+    it('records nothing and removes uploaded revisions when certificate signing fails', async () => {
+      const client = txClient();
+      transaction.mockImplementationOnce(async (callback: (c: unknown) => Promise<unknown>) =>
+        callback(client),
+      );
+      padesSign.mockImplementation(async (_tx: unknown, request: { uploads: string[] }) => {
+        request.uploads.push('KLTN/final-artifacts/rev-0.pdf');
+        throw new Error('signing failed');
+      });
+
+      await expect(signNow()).rejects.toThrow('signing failed');
+      expect(client.contractSigner.updateMany).not.toHaveBeenCalled();
+      expect(evidenceCreate).not.toHaveBeenCalled();
+      expect(deleteDocument).toHaveBeenCalledWith('KLTN/final-artifacts/rev-0.pdf');
+      expect(deleteSignatureImage).toHaveBeenCalledWith('KLTN/signatures/signer');
+    });
   });
 });

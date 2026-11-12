@@ -2,6 +2,15 @@
 
 This file tracks completed work, review checkpoints, and the next implementation stage.
 
+## 2026-11-12 - Certificate-based PAdES Signatures (internal demo CA)
+
+- New documents (`DOCUMENT_SIGNATURE_FORMAT=PADES`) are signed per signer with PAdES baseline signatures using certificates issued by the internal demo CA; earlier documents stay on `LEGACY_EVIDENCE`. Each signature is an incremental update on the latest PDF revision, serialized by a per-document advisory lock in a READ COMMITTED transaction (decline takes the same lock). The last revision becomes the final artifact unchanged, so the anchored hash is the hash of the signed file.
+- PAdES-B-T: RFC 3161 time-stamp from `TSA_URL` (DigiCert by default) with fallback to the internal demo TSA. Verification endpoints for uploaded final PDFs (owner, public QR, guest) now return `pdfSignatures` and fail `verified` when a signature is broken, untrusted or followed by later bytes.
+- Signing layer: CSC-shaped `SigningProvider`; `LocalKeystoreProvider` (server-side PKCS#12, HKDF-derived passwords, HMAC SAD bound to hashes) and a `RemoteCAProvider` skeleton selected by `SIGNING_PROVIDER`. PDF preparation, CMS, TSA and anchoring do not depend on the provider.
+- Migrations `20261111010000_signing_credentials` and `20261112010000_pades_signing` (both applied to the configured database by the owner). New scripts: `npm run pki:init`, `scripts/pades-spike.ts`.
+- Validation: 50 suites / 482 backend tests and strict typecheck passed. Manual Adobe Acrobat Reader checks on the spike output: two sequential signatures valid with "Document has not been modified since this signature was applied", trusted after importing the demo root, tampered copy reported invalid, embedded time-stamps from DigiCert and the demo TSA recognized. End-to-end signing through the running API has not been exercised yet.
+- Details and limits: README "Certificate-based PDF Signatures (PAdES)" and `../CHU_KY_SO_PADES.md`.
+
 ## 2026-11-08 - AI Contract Q&A (Chat)
 
 - Added owner and registered-signer Q&A about one contract version or appendix: `GET/DELETE /ai/chat/thread` and `POST /ai/chat/messages`. Owners may ask about any version/appendix of their contract; signers only about the frozen signing version or a non-draft appendix they are assigned. Everyone else receives `404 AI_CHAT_DOCUMENT_NOT_FOUND`. Guests are intentionally excluded.

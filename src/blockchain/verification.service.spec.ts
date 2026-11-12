@@ -2,6 +2,11 @@ import { NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { jest } from '@jest/globals';
 import { PrismaService } from '../database/prisma.service.js';
 import { AnchorStatus } from '../generated/prisma/enums.js';
+import type { PdfSignatureVerificationDto } from '../modules/digital-signature/dto/pdf-signature-verification.dto.js';
+import {
+  pdfSignaturesVerdict,
+  type PdfSignatureVerificationService,
+} from '../modules/digital-signature/verify/pdf-signature-verification.service.js';
 import { HashingService } from '../modules/hashing/hashing.service.js';
 import { BlockchainService } from './blockchain.service.js';
 import { BlockchainEvidenceError } from './blockchain-evidence.error.js';
@@ -402,6 +407,99 @@ describe('VerificationService', () => {
         checks: expect.objectContaining({ uploadedFileMatchesArtifact: null }),
       }),
     );
+  });
+
+  describe('uploaded final PDFs with PAdES signatures', () => {
+    const pdfBytes = Buffer.from('%PDF-1.7 signed final artifact');
+    const pdfHash = hashingService.hashBuffer(pdfBytes);
+    const report = (
+      overrides: Partial<PdfSignatureVerificationDto>,
+    ): PdfSignatureVerificationDto => ({
+      parsable: true,
+      signatureCount: 2,
+      allSignaturesValid: true,
+      modifiedAfterLastSignature: false,
+      signatures: [],
+      error: null,
+      ...overrides,
+    });
+    const verifyPdf = jest.fn<(pdf: Buffer) => Promise<PdfSignatureVerificationDto>>();
+    const signatureAwareService = new VerificationService(
+      prisma,
+      new MerkleService(),
+      blockchainService,
+      hashingService,
+      { verify: verifyPdf } as unknown as PdfSignatureVerificationService,
+    );
+
+    beforeEach(() => {
+      finalArtifactFindFirst.mockResolvedValue({
+        id: finalArtifactId,
+        contractId,
+        appendixId: null,
+        fileHash: pdfHash,
+      });
+      anchorItemFindFirst.mockResolvedValue({
+        leafHash: pdfHash,
+        merkleProof: [],
+        batch: {
+          id: anchorBatchId,
+          merkleRoot: pdfHash,
+          txHash,
+          chainId: null,
+          contractAddress: null,
+        },
+      });
+      getAnchoredBatch.mockResolvedValue({
+        batchId: 7n,
+        merkleRoot: pdfHash,
+        timestamp: 1_789_142_400n,
+        executor,
+      });
+    });
+
+    it('verifies when the anchored bytes carry valid signatures', async () => {
+      verifyPdf.mockResolvedValue(report({}));
+      const result = await signatureAwareService.verifyFinalArtifactFile(
+        finalArtifactId,
+        ownerId,
+        pdfBytes,
+      );
+      expect(verifyPdf).toHaveBeenCalledWith(pdfBytes);
+      expect(result.verified).toBe(true);
+      expect(result.checks.pdfSignaturesValid).toBe(true);
+      expect(result.pdfSignatures?.signatureCount).toBe(2);
+    });
+
+    it('fails verification when a signature is broken even though the hash matches', async () => {
+      verifyPdf.mockResolvedValue(report({ allSignaturesValid: false }));
+      const result = await signatureAwareService.verifyFinalArtifactFile(
+        finalArtifactId,
+        ownerId,
+        pdfBytes,
+      );
+      expect(result.checks.uploadedFileMatchesArtifact).toBe(true);
+      expect(result.checks.pdfSignaturesValid).toBe(false);
+      expect(result.verified).toBe(false);
+    });
+  });
+
+  it('derives the signature verdict: none for unsigned PDFs, false after post-signing edits', () => {
+    const base = {
+      parsable: true,
+      signatureCount: 1,
+      allSignaturesValid: true,
+      modifiedAfterLastSignature: false,
+      signatures: [],
+      error: null,
+    };
+    expect(pdfSignaturesVerdict(null)).toBeNull();
+    expect(
+      pdfSignaturesVerdict({ ...base, signatureCount: 0, allSignaturesValid: false }),
+    ).toBeNull();
+    expect(pdfSignaturesVerdict(base)).toBe(true);
+    expect(pdfSignaturesVerdict({ ...base, modifiedAfterLastSignature: true })).toBe(false);
+    expect(pdfSignaturesVerdict({ ...base, parsable: false, signatureCount: 0 })).toBe(false);
   });
 
   it('rejects an image submitted to final-PDF verification before querying private metadata', async () => {

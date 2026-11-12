@@ -1,3 +1,4 @@
+import { pdfSignaturesVerdict } from '../digital-signature/verify/pdf-signature-verification.service.js';
 import {
   ConflictException,
   HttpException,
@@ -326,6 +327,10 @@ export class GuestDocumentsService {
 
   async verify(row: Access, bytes?: Buffer): Promise<FinalArtifactVerificationResponseDto> {
     if (bytes) this.hashing.assertFinalPdf(bytes);
+    const pdfSignatures = bytes
+      ? ((await this.verification.inspectPdfSignatures?.(bytes)) ?? null)
+      : null;
+    const pdfSignaturesValid = pdfSignaturesVerdict(pdfSignatures);
     const result = await this.verification.verifyAnchorIntegrity(
       { finalArtifactId: row.artifactId },
       row.artifact.fileHash,
@@ -335,6 +340,7 @@ export class GuestDocumentsService {
     );
     return {
       ...result,
+      verified: result.verified && pdfSignaturesValid !== false,
       finalArtifactId: row.artifactId,
       documentId: row.artifact.appendixId ?? row.artifact.contractId!,
       targetType: row.artifact.appendixId ? 'APPENDIX' : 'CONTRACT',
@@ -344,7 +350,9 @@ export class GuestDocumentsService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        pdfSignaturesValid,
       },
+      pdfSignatures,
     };
   }
 
