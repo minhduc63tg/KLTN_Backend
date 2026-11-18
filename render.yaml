@@ -1,0 +1,88 @@
+# Render Blueprint: https://render.com/docs/blueprint-spec
+# Values marked `sync: false` are entered in the Render dashboard on first deploy (never committed).
+services:
+  - type: web
+    name: kltn-backend
+    runtime: node
+    region: singapore
+    plan: free
+    branch: main
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build && npx prisma migrate deploy
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22.12.0"
+      - key: NODE_ENV
+        value: production
+      - key: API_PREFIX
+        value: api/v1
+      # Demo CA files are uploaded as Render Secret Files, mounted under /etc/secrets.
+      - key: PKI_DIR
+        value: /etc/secrets
+
+      # Database (Neon)
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+
+      # Frontend origins
+      - key: CORS_ORIGINS
+        sync: false
+      - key: WEB_APP_URL
+        sync: false
+
+      # Auth
+      - key: JWT_ACCESS_SECRET
+        sync: false
+      - key: JWT_REFRESH_SECRET
+        sync: false
+      - key: JWT_ACCESS_EXPIRES_IN
+        value: 15m
+      - key: JWT_REFRESH_EXPIRES_IN
+        value: 30d
+      - key: OTP_EXPOSE_IN_RESPONSE
+        value: "false"
+
+      # Email / storage / AI
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_DOMAIN
+        sync: false
+      - key: CLOUD_NAME
+        sync: false
+      - key: CLOUD_API_KEY
+        sync: false
+      - key: CLOUD_API_SECRET
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+
+      # Blockchain (Polygon Amoy)
+      - key: BLOCKCHAIN_RPC_URL
+        sync: false
+      - key: BLOCKCHAIN_PRIVATE_KEY
+        sync: false
+      - key: CONTRACT_ADDRESS
+        sync: false
+      - key: BLOCKCHAIN_NETWORK_KEY
+        sync: false
+      - key: BLOCKCHAIN_CHAIN_ID
+        sync: false
+      - key: BLOCKCHAIN_DEPLOYMENT_ID
+        sync: false
+      - key: BLOCKCHAIN_DEPLOYMENT_BLOCK
+        sync: false
+      - key: BLOCKCHAIN_REQUIRED_CONFIRMATIONS
+        sync: false
+
+      # Digital signature (PAdES)
+      - key: SIGNING_PROVIDER
+        value: local
+      - key: SIGNING_KEYSTORE_SECRET
+        sync: false
+      - key: CA_DEMO_KEY_PASSPHRASE
+        sync: false
