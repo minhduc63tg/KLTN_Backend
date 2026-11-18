@@ -7,12 +7,14 @@ services:
     region: singapore
     plan: free
     branch: main
+    # Deploy only after the GitHub Actions CI checks on the commit pass.
+    autoDeployTrigger: checksPass
     buildCommand: npm ci --include=dev && npx prisma generate && npm run build && npx prisma migrate deploy
     startCommand: npm start
     healthCheckPath: /api/v1/health
     envVars:
       - key: NODE_VERSION
-        value: "22.23.3"
+        value: '22.23.3'
       - key: NODE_ENV
         value: production
       - key: API_PREFIX
@@ -43,7 +45,7 @@ services:
       - key: JWT_REFRESH_EXPIRES_IN
         value: 30d
       - key: OTP_EXPOSE_IN_RESPONSE
-        value: "false"
+        value: 'false'
 
       # Email / storage / AI
       - key: RESEND_API_KEY
@@ -59,7 +61,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
 
       # Blockchain (Polygon Amoy)
       - key: BLOCKCHAIN_RPC_URL

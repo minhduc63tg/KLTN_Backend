@@ -40,11 +40,16 @@ describe('RFC 3161 time-stamps', () => {
   it('issues demo TSA tokens bound to the imprint and nonce, verifiable against the root', async () => {
     const imprint = timestampImprint(Buffer.from('signature value'));
     const request = createTimeStampRequest(imprint);
-    const issued = await issueTimeStampToken(request, tsa, new Date('2026-11-12T03:04:05.678Z'));
-    expect(issued.genTime.toISOString()).toBe('2026-11-12T03:04:05.000Z');
+    // Inside the TSA certificate's validity window (issued "now"), with sub-second precision to drop.
+    const signingTime = new Date(Date.now() + 60_000);
+    signingTime.setUTCMilliseconds(678);
+    const expectedGenTime = new Date(signingTime);
+    expectedGenTime.setUTCMilliseconds(0);
+    const issued = await issueTimeStampToken(request, tsa, signingTime);
+    expect(issued.genTime.toISOString()).toBe(expectedGenTime.toISOString());
 
     const parsed = parseTimeStampResponse(wrapResponse(issued.token), request);
-    expect(parsed.genTime.toISOString()).toBe('2026-11-12T03:04:05.000Z');
+    expect(parsed.genTime.toISOString()).toBe(expectedGenTime.toISOString());
     const contentInfo = new pkijs.ContentInfo({
       schema: asn1js.fromBER(toArrayBuffer(parsed.token)).result,
     });
