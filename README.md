@@ -189,6 +189,12 @@ root and archives the old one in `pki/previous-roots/`; signer certificates are 
 next use, while PDFs signed under an archived root still verify. A relative `PKI_DIR` is
 resolved against the current directory, then the backend root, so starting the API from another
 folder still finds the CA; the startup log prints the loaded root fingerprint (or a warning).
+Never keep the `.env.example` placeholder values for `SIGNING_KEYSTORE_SECRET` or
+`CA_DEMO_KEY_PASSPHRASE`. To change them on an existing setup: run
+`CA_DEMO_KEY_PASSPHRASE_OLD=<old> CA_DEMO_KEY_PASSPHRASE=<new> npm run pki:rotate-passphrase`
+(re-encrypts the CA keys, same root); a new `SIGNING_KEYSTORE_SECRET` makes old keystores
+unreadable, so those credentials are revoked and re-issued on the signer's next signature
+(signatures already in PDFs are unaffected). Use the same values on every server.
 Every server that verifies uploaded PDFs needs the same `pki/` folder (it is git-ignored: copy
 it privately). Without it, verification reports `pdfSignatures.trustAnchorAvailable: false`
 instead of blaming the file.

@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -44,6 +45,7 @@ const GUEST_CERTIFICATE_VALID_DAYS = 30;
 @Injectable()
 export class LocalKeystoreProvider implements SigningProvider {
   readonly name = PROVIDER_NAME;
+  private readonly logger = new Logger(LocalKeystoreProvider.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -71,9 +73,9 @@ export class LocalKeystoreProvider implements SigningProvider {
   }
 
   async ensureCredential(subject: SigningSubject): Promise<string> {
-    const [existing] = await this.listCredentials(subject);
-    if (existing) return existing;
     const secret = this.requireSecret();
+    const existing = await this.firstOpenableCredential(subject);
+    if (existing) return existing;
     const lockKey =
       subject.kind === 'REGISTERED_USER'
         ? `signing-credential:user:${subject.userId}`
@@ -82,7 +84,7 @@ export class LocalKeystoreProvider implements SigningProvider {
     return this.prisma.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
-        const [raced] = await this.listCredentials(subject);
+        const raced = await this.firstOpenableCredential(subject);
         if (raced) return raced;
 
         if (subject.kind === 'GUEST_SIGNER') {
@@ -222,6 +224,35 @@ export class LocalKeystoreProvider implements SigningProvider {
       });
     }
     return credential;
+  }
+
+  /**
+   * First valid credential whose keystore opens with the current SIGNING_KEYSTORE_SECRET.
+   * After the secret is rotated, older keystores cannot be opened: they are revoked so that a
+   * fresh certificate is issued. Signatures already embedded in PDFs are unaffected.
+   */
+  private async firstOpenableCredential(subject: SigningSubject): Promise<string | null> {
+    this.requireSecret(); // a missing secret must fail loudly, never revoke credentials
+    for (const id of await this.listCredentials(subject)) {
+      const row = await this.prisma.signingCredential.findUnique({
+        where: { id },
+        select: { id: true, keystore: true, keystoreSalt: true },
+      });
+      if (!row?.keystore || !row.keystoreSalt) continue;
+      try {
+        this.openKeystore(row);
+        return id;
+      } catch {
+        this.logger.warn(
+          `Signing credential ${id} cannot be opened with the current SIGNING_KEYSTORE_SECRET; revoking it so a new certificate is issued.`,
+        );
+        await this.prisma.signingCredential.update({
+          where: { id },
+          data: { revokedAt: new Date(), signerId: null },
+        });
+      }
+    }
+    return null;
   }
 
   private openKeystore(credential: {

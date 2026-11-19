@@ -24,7 +24,8 @@
     "prisma:studio": "prisma studio",
     "admin:seed": "tsx prisma/seed-admin.ts",
     "demo:seed": "tsx prisma/seed-demo.ts",
-    "pki:init": "tsx scripts/pki-init.ts"
+    "pki:init": "tsx scripts/pki-init.ts",
+    "pki:rotate-passphrase": "tsx scripts/pki-rotate-passphrase.ts"
   },
   "dependencies": {
     "@fontsource/noto-sans": "^5.2.8",

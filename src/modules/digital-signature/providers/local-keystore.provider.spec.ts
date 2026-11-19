@@ -41,6 +41,17 @@ function createProvider() {
       return row;
     }),
     updateMany: jest.fn(async () => ({ count: 0 })),
+    findUnique: jest.fn(
+      async ({ where }: { where: { id: string } }) =>
+        rows.find((row) => row.id === where.id) ?? null,
+    ),
+    update: jest.fn(
+      async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const row = rows.find((candidate) => candidate.id === where.id)!;
+        Object.assign(row, data);
+        return row;
+      },
+    ),
   };
   const queryRaw = jest.fn(async () => [{ '?column?': 1 }]);
   const prisma = {
@@ -56,11 +67,17 @@ function createProvider() {
     issueSigningCertificate: (subject: { commonName: string; email?: string }, days: number) =>
       issueCertificate(root, subject, { profile: 'DOCUMENT_SIGNING', validDays: days }),
   } as unknown as CaDemoService;
+  const settings = { secret: 'spec-secret-0123456789-0123456789-abcdef' };
   const config = {
-    get: (key: string) =>
-      key === 'SIGNING_KEYSTORE_SECRET' ? 'spec-secret-0123456789-0123456789-abcdef' : undefined,
+    get: (key: string) => (key === 'SIGNING_KEYSTORE_SECRET' ? settings.secret : undefined),
   } as unknown as ConfigService;
-  return { provider: new LocalKeystoreProvider(prisma, caDemo, config), rows, root, queryRaw };
+  return {
+    provider: new LocalKeystoreProvider(prisma, caDemo, config),
+    rows,
+    root,
+    queryRaw,
+    settings,
+  };
 }
 
 const user: SigningSubject = {
@@ -154,5 +171,32 @@ describe('LocalKeystoreProvider', () => {
       authenticatedAt: new Date(),
     });
     await expect(provider.signHash(sad, [sha256('g')], options)).resolves.toHaveLength(1);
+  }, 60_000);
+
+  it('re-issues a certificate after SIGNING_KEYSTORE_SECRET is rotated', async () => {
+    const { provider, rows, settings } = createProvider();
+    const before = await provider.ensureCredential(user);
+    settings.secret = 'rotated-secret-0123456789-0123456789-xyz';
+
+    const after = await provider.ensureCredential(user);
+    expect(after).not.toBe(before);
+    expect(rows.find((row) => row.id === before)?.revokedAt).toBeInstanceOf(Date);
+    const sad = await provider.authorize(after, [sha256('r')], {
+      method: 'ACCOUNT_SESSION',
+      signerId: 's',
+      userId: user.kind === 'REGISTERED_USER' ? user.userId : '',
+      authenticatedAt: new Date(),
+    });
+    await expect(provider.signHash(sad, [sha256('r')], options)).resolves.toHaveLength(1);
+  }, 60_000);
+
+  it('refuses to touch credentials when the secret is missing', async () => {
+    const { provider, rows, settings } = createProvider();
+    await provider.ensureCredential(user);
+    settings.secret = '';
+    await expect(provider.ensureCredential(user)).rejects.toMatchObject({
+      response: { code: 'SIGNING_KEYSTORE_SECRET_MISSING' },
+    });
+    expect(rows[0].revokedAt).toBeNull();
   }, 60_000);
 });
