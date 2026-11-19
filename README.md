@@ -185,7 +185,13 @@ npm run prisma:migrate:deploy
 `GET /api/v1/pki/root-ca.crt` downloads the demo root. In Adobe Acrobat Reader: Preferences →
 Signatures → Identities & Trusted Certificates → Trusted Certificates → Import, then Edit
 Trust → "Use this certificate as a trusted root". Re-running `pki:init --force` replaces the
-root; existing signer certificates are then re-issued on next use.
+root and archives the old one in `pki/previous-roots/`; signer certificates are re-issued on
+next use, while PDFs signed under an archived root still verify. A relative `PKI_DIR` is
+resolved against the current directory, then the backend root, so starting the API from another
+folder still finds the CA; the startup log prints the loaded root fingerprint (or a warning).
+Every server that verifies uploaded PDFs needs the same `pki/` folder (it is git-ignored: copy
+it privately). Without it, verification reports `pdfSignatures.trustAnchorAvailable: false`
+instead of blaming the file.
 
 Known limits of this demo setup: the server holds the signers' keys (authorization relies on
 the account session or guest OTP, not a PIN only the signer knows); certificates have no

@@ -415,6 +415,7 @@ describe('VerificationService', () => {
     const report = (
       overrides: Partial<PdfSignatureVerificationDto>,
     ): PdfSignatureVerificationDto => ({
+      trustAnchorAvailable: true,
       parsable: true,
       signatureCount: 2,
       allSignaturesValid: true,
@@ -486,6 +487,7 @@ describe('VerificationService', () => {
 
   it('derives the signature verdict: none for unsigned PDFs, false after post-signing edits', () => {
     const base = {
+      trustAnchorAvailable: true,
       parsable: true,
       signatureCount: 1,
       allSignaturesValid: true,
@@ -500,6 +502,22 @@ describe('VerificationService', () => {
     expect(pdfSignaturesVerdict(base)).toBe(true);
     expect(pdfSignaturesVerdict({ ...base, modifiedAfterLastSignature: true })).toBe(false);
     expect(pdfSignaturesVerdict({ ...base, parsable: false, signatureCount: 0 })).toBe(false);
+    // A server without the demo root cannot judge signers: not a failure of the file.
+    const intact = {
+      ...base,
+      allSignaturesValid: false,
+      signatures: [{ integrityValid: true } as PdfSignatureVerificationDto['signatures'][number]],
+    };
+    expect(pdfSignaturesVerdict({ ...intact, trustAnchorAvailable: false })).toBeNull();
+    expect(
+      pdfSignaturesVerdict({
+        ...intact,
+        trustAnchorAvailable: false,
+        signatures: [
+          { integrityValid: false } as PdfSignatureVerificationDto['signatures'][number],
+        ],
+      }),
+    ).toBe(false);
   });
 
   it('rejects an image submitted to final-PDF verification before querying private metadata', async () => {

@@ -8,7 +8,8 @@
  *   npm run pki:init -- --force # replaces it; every issued signer certificate becomes unusable
  */
 import 'dotenv/config';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { X509Certificate } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   createRootCa,
@@ -18,6 +19,7 @@ import {
 import {
   CA_DEMO_FILES,
   CA_DEMO_ORGANIZATION,
+  resolvePkiDirectory,
 } from '../src/modules/digital-signature/pki/ca-demo.service.js';
 
 const passphrase = process.env.CA_DEMO_KEY_PASSPHRASE?.trim();
@@ -25,7 +27,7 @@ if (!passphrase || passphrase.length < 16) {
   console.error('Set CA_DEMO_KEY_PASSPHRASE (at least 16 characters) in .env first.');
   process.exit(1);
 }
-const directory = resolve(process.env.PKI_DIR?.trim() || 'pki');
+const directory = resolvePkiDirectory(process.env.PKI_DIR);
 const force = process.argv.includes('--force');
 const rootCertificatePath = resolve(directory, CA_DEMO_FILES.rootCertificate);
 if (existsSync(rootCertificatePath) && !force) {
@@ -33,6 +35,15 @@ if (existsSync(rootCertificatePath) && !force) {
   process.exit(1);
 }
 mkdirSync(directory, { recursive: true });
+if (existsSync(rootCertificatePath)) {
+  // Keep the replaced root as a verification-only trust anchor: PDFs it signed stay valid.
+  const archive = resolve(directory, CA_DEMO_FILES.previousRoots);
+  mkdirSync(archive, { recursive: true });
+  const fingerprint = new X509Certificate(readFileSync(rootCertificatePath)).fingerprint256;
+  const archived = resolve(archive, `${fingerprint.replace(/:/g, '').toLowerCase()}.crt`);
+  copyFileSync(rootCertificatePath, archived);
+  console.log(`Previous root archived to ${archived} (still trusted when verifying old PDFs).`);
+}
 
 const root = createRootCa(
   {
@@ -71,6 +82,6 @@ console.log(`Internal demo CA written to ${directory}`);
 console.log(`Import ${rootCertificatePath} into the PDF reader as a trusted root.`);
 if (force) {
   console.log(
-    'Previously issued signer certificates no longer chain to this root and will be re-issued.',
+    'Signer certificates from the previous root are re-issued on next use; readers must import the new root for new PDFs.',
   );
 }

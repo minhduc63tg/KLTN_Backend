@@ -173,6 +173,11 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       min: 5_000,
       max: 120_000,
     },
+    // Connection pool hardening for serverless Postgres (Neon) that drops idle/old connections.
+    DATABASE_POOL_MAX: { defaultValue: 10, min: 1, max: 50 },
+    DATABASE_IDLE_TIMEOUT_MS: { defaultValue: 10_000, min: 1_000, max: 300_000 },
+    DATABASE_CONNECTION_TIMEOUT_MS: { defaultValue: 15_000, min: 1_000, max: 60_000 },
+    DATABASE_CONNECTION_MAX_LIFETIME_SECONDS: { defaultValue: 300, min: 30, max: 3_600 },
     OTP_TTL_SECONDS: { defaultValue: 300, min: 60, max: 900 },
     OTP_RESEND_COOLDOWN_SECONDS: { defaultValue: 60, min: 15, max: 300 },
     OTP_MAX_ATTEMPTS: { defaultValue: 5, min: 3, max: 10 },

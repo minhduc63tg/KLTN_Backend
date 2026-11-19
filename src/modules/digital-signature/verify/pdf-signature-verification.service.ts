@@ -15,17 +15,17 @@ export class PdfSignatureVerificationService {
   constructor(private readonly caDemo: CaDemoService) {}
 
   async verify(pdf: Buffer): Promise<PdfSignatureVerificationDto> {
-    let trustedRoots: Buffer[] = [];
-    try {
-      trustedRoots = [this.caDemo.getRootCertificateDer()];
-    } catch (error) {
-      // Without the demo root, integrity is still checked but no signer chain can be trusted.
+    const trustedRoots = this.caDemo.getTrustedRootCertificatesDer();
+    const trustAnchorAvailable = trustedRoots.length > 0;
+    if (!trustAnchorAvailable) {
+      // Integrity is still checked, but no signer chain can be trusted on this server.
       this.logger.warn(
-        `Demo CA root unavailable for signature verification: ${error instanceof Error ? error.message : String(error)}`,
+        `No internal demo CA root found in ${this.caDemo.pkiDirectory}; signer certificates cannot be trusted. Run npm run pki:init or set PKI_DIR.`,
       );
     }
     const report = await verifyPdfSignatures(pdf, trustedRoots);
     return {
+      trustAnchorAvailable,
       parsable: report.parsable,
       signatureCount: report.signatureCount,
       allSignaturesValid: report.allSignaturesValid,
@@ -42,7 +42,10 @@ export class PdfSignatureVerificationService {
         integrityValid: signature.integrityValid,
         chainTrusted: signature.chainTrusted,
         coversWholeDocument: signature.coversWholeDocument,
-        error: signature.error,
+        error:
+          !trustAnchorAvailable && signature.integrityValid
+            ? 'Máy chủ xác minh chưa nạp chứng thư gốc của CA nội bộ (thư mục PKI_DIR), nên chưa thể xác nhận người ký.'
+            : signature.error,
       })),
     };
   }
@@ -56,5 +59,10 @@ export function pdfSignaturesVerdict(result: PdfSignatureVerificationDto | null)
   if (!result) return null;
   if (!result.parsable) return false;
   if (result.signatureCount === 0) return null;
+  const intactAndComplete =
+    result.signatures.every((signature) => signature.integrityValid) &&
+    !result.modifiedAfterLastSignature;
+  // Without a trust anchor the server cannot judge the signers: not a failure of the file.
+  if (result.trustAnchorAvailable === false) return intactAndComplete ? null : false;
   return result.allSignaturesValid && !result.modifiedAfterLastSignature;
 }

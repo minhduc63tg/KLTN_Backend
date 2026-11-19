@@ -52,6 +52,12 @@ export class PdfSignatureCheckDto {
 }
 
 export class PdfSignatureVerificationDto {
+  @ApiProperty({
+    description:
+      'False when the verifying server has no internal demo CA root configured: signer certificates cannot be trusted, which says nothing about the file itself.',
+  })
+  trustAnchorAvailable!: boolean;
+
   @ApiProperty()
   parsable!: boolean;
 

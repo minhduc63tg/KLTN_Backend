@@ -171,7 +171,9 @@ export function certificateValidity(pem: string): { notBefore: Date; notAfter: D
 /** True when `issuerPem` signed `certificatePem` (signature and name chaining). */
 export function isIssuedBy(issuerPem: string, certificatePem: string): boolean {
   try {
-    return forge.pki.certificateFromPem(issuerPem).verify(forge.pki.certificateFromPem(certificatePem));
+    return forge.pki
+      .certificateFromPem(issuerPem)
+      .verify(forge.pki.certificateFromPem(certificatePem));
   } catch {
     return false;
   }
