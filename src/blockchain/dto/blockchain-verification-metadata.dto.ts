@@ -8,6 +8,7 @@ export const blockchainVerificationStatuses = [
   'TRANSACTION_REVERTED',
   'PENDING_CONFIRMATIONS',
   'EVIDENCE_MISMATCH',
+  'EXECUTOR_MISMATCH',
 ] as const;
 
 export type BlockchainVerificationStatus = (typeof blockchainVerificationStatuses)[number];

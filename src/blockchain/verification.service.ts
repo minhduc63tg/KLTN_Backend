@@ -35,6 +35,8 @@ export interface AnchorIntegrityChecks {
   merkleProofValid: boolean;
   transactionConfirmed: boolean;
   onChainRootMatches: boolean | null;
+  /** On-chain executor is a published service wallet; null when the batch could not be read. */
+  executorTrusted: boolean | null;
 }
 
 export interface AnchorIntegrityResult extends BlockchainVerificationMetadataDto {
@@ -164,6 +166,7 @@ export class VerificationService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        executorTrusted: result.checks.executorTrusted,
       },
     };
   }
@@ -214,6 +217,7 @@ export class VerificationService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        executorTrusted: result.checks.executorTrusted,
       },
     };
   }
@@ -277,6 +281,7 @@ export class VerificationService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        executorTrusted: result.checks.executorTrusted,
         pdfSignaturesValid,
       },
       pdfSignatures,
@@ -398,13 +403,24 @@ export class VerificationService {
       onChainBatch === null
         ? null
         : this.hashesEqual(onChainBatch.merkleRoot, anchorItem.batch.merkleRoot);
-    if (onChainBatch) blockchainStatus = onChainRootMatches ? 'VERIFIED' : 'EVIDENCE_MISMATCH';
+    // Anyone may call anchorBatch: accept only anchors written by a published service wallet,
+    // judged against configuration rather than the (possibly tampered) database record.
+    const executorTrusted =
+      onChainBatch === null ? null : this.blockchainService.isTrustedExecutor(onChainBatch.executor);
+    if (onChainBatch) {
+      blockchainStatus = !onChainRootMatches
+        ? 'EVIDENCE_MISMATCH'
+        : executorTrusted
+          ? 'VERIFIED'
+          : 'EXECUTOR_MISMATCH';
+    }
     const checks = {
       uploadedFileMatchesStoredHash,
       fileHashMatchesAnchor,
       merkleProofValid,
       transactionConfirmed,
       onChainRootMatches,
+      executorTrusted,
     };
 
     return {

@@ -137,6 +137,16 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
       throw new Error('Environment variable CONTRACT_ADDRESS must be an EVM address.');
     }
   }
+  if (typeof config.BLOCKCHAIN_TRUSTED_EXECUTORS === 'string') {
+    const executors = config.BLOCKCHAIN_TRUSTED_EXECUTORS.split(',')
+      .map((address) => address.trim())
+      .filter((address) => address !== '');
+    if (executors.some((address) => !EVM_ADDRESS_PATTERN.test(address))) {
+      throw new Error(
+        'Environment variable BLOCKCHAIN_TRUSTED_EXECUTORS must be a comma-separated list of EVM addresses.',
+      );
+    }
+  }
   if (
     typeof config.BLOCKCHAIN_CHAIN_ID === 'string' &&
     config.BLOCKCHAIN_CHAIN_ID.trim() !== '' &&
