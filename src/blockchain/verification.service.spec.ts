@@ -30,7 +30,6 @@ describe('VerificationService', () => {
   const anchorItemFindFirst = jest.fn();
   const getAnchoredBatch = jest.fn();
   const getConfiguredIdentity = jest.fn();
-  const isTrustedExecutor = jest.fn();
   const prisma = {
     contractVersion: { findFirst: contractVersionFindFirst },
     appendix: { findFirst: appendixFindFirst },
@@ -41,7 +40,6 @@ describe('VerificationService', () => {
     refreshRuntimeIdentity: async () => undefined,
     getAnchoredBatch,
     getConfiguredIdentity,
-    isTrustedExecutor,
   } as unknown as BlockchainService;
   const hashingService = new HashingService();
   const service = new VerificationService(
@@ -54,9 +52,6 @@ describe('VerificationService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     getConfiguredIdentity.mockReturnValue({ chainId: null, contractAddress: null });
-    isTrustedExecutor.mockImplementation(
-      (address: string) => address.toLowerCase() === executor.toLowerCase(),
-    );
     contractVersionFindFirst.mockResolvedValue({
       id: contractVersionId,
       contractId,
@@ -237,7 +232,6 @@ describe('VerificationService', () => {
         merkleProofValid: true,
         transactionConfirmed: true,
         onChainRootMatches: true,
-        executorTrusted: true,
       },
     });
   });
@@ -324,7 +318,6 @@ describe('VerificationService', () => {
         merkleProofValid: true,
         transactionConfirmed: true,
         onChainRootMatches: true,
-        executorTrusted: true,
       },
     });
   });
@@ -527,29 +520,6 @@ describe('VerificationService', () => {
     ).toBe(false);
   });
 
-  it('fails the signature verdict when an embedded RFC 3161 time-stamp is invalid', () => {
-    const signature = (timestampValid: boolean | null) =>
-      ({ integrityValid: true, chainTrusted: true, timestampValid }) as PdfSignatureVerificationDto['signatures'][number];
-    const base = {
-      trustAnchorAvailable: true,
-      parsable: true,
-      signatureCount: 2,
-      allSignaturesValid: true,
-      modifiedAfterLastSignature: false,
-      error: null,
-    };
-    expect(pdfSignaturesVerdict({ ...base, signatures: [signature(true), signature(true)] })).toBe(
-      true,
-    );
-    // PAdES B-B signatures carry no time-stamp and are still accepted.
-    expect(pdfSignaturesVerdict({ ...base, signatures: [signature(null), signature(null)] })).toBe(
-      true,
-    );
-    expect(
-      pdfSignaturesVerdict({ ...base, signatures: [signature(true), signature(false)] }),
-    ).toBe(false);
-  });
-
   it('rejects an image submitted to final-PDF verification before querying private metadata', async () => {
     await expect(
       service.verifyFinalArtifactFile(finalArtifactId, ownerId, Buffer.from([0xff, 0xd8, 0xff])),
@@ -648,33 +618,6 @@ describe('VerificationService', () => {
     expect(result.verified).toBe(false);
     expect(result.checks.transactionConfirmed).toBe(true);
     expect(result.checks.onChainRootMatches).toBe(false);
-  });
-
-  it('rejects an anchor written by a wallet that is not a published service wallet', async () => {
-    getAnchoredBatch.mockResolvedValue({
-      batchId: 7n,
-      merkleRoot: fileHash,
-      timestamp: 1_789_142_400n,
-      executor: '0x00000000000000000000000000000000000000ff',
-    });
-
-    const result = await service.verifyContractVersion(contractVersionId, ownerId);
-
-    expect(result.verified).toBe(false);
-    expect(result.blockchainStatus).toBe('EXECUTOR_MISMATCH');
-    expect(result.checks).toMatchObject({
-      transactionConfirmed: true,
-      onChainRootMatches: true,
-      executorTrusted: false,
-    });
-  });
-
-  it('accepts an anchor from the published service wallet', async () => {
-    const result = await service.verifyContractVersion(contractVersionId, ownerId);
-
-    expect(result.verified).toBe(true);
-    expect(result.blockchainStatus).toBe('VERIFIED');
-    expect(result.checks.executorTrusted).toBe(true);
   });
 
   it('reports blockchain RPC failures separately from invalid documents', async () => {

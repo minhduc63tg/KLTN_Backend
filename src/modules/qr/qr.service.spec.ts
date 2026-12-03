@@ -197,7 +197,6 @@ describe('QrService', () => {
       const blockchain = {
         refreshRuntimeIdentity: async () => undefined,
         getConfiguredIdentity: () => ({ chainId: null, contractAddress: null }),
-        isTrustedExecutor: () => true,
         getAnchoredBatch: jest.fn().mockResolvedValue({
           batchId: 7n,
           merkleRoot: tree.merkleRoot,

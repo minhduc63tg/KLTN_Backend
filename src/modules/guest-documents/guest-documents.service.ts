@@ -350,7 +350,6 @@ export class GuestDocumentsService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
-        executorTrusted: result.checks.executorTrusted,
         pdfSignaturesValid,
       },
       pdfSignatures,

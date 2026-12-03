@@ -16,13 +16,6 @@ export class AppendixVerificationChecksDto {
 
   @ApiProperty({ nullable: true })
   onChainRootMatches!: boolean | null;
-
-  @ApiProperty({
-    nullable: true,
-    description:
-      'The on-chain executor of the anchor is a published service wallet. Null when the anchor could not be read.',
-  })
-  executorTrusted!: boolean | null;
 }
 
 export class AppendixVerificationResponseDto extends BlockchainVerificationMetadataDto {

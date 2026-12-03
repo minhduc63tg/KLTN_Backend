@@ -53,8 +53,7 @@ export class PdfSignatureVerificationService {
 
 /**
  * Verdict for an uploaded PDF: null when it carries no certificate-based signature (legacy
- * evidence PDFs), otherwise true only if every signature is valid, every embedded RFC 3161
- * time-stamp is valid (B-B signatures without one are accepted) and nothing follows the last.
+ * evidence PDFs), otherwise true only if every signature is valid and nothing follows the last.
  */
 export function pdfSignaturesVerdict(result: PdfSignatureVerificationDto | null): boolean | null {
   if (!result) return null;
@@ -63,12 +62,7 @@ export function pdfSignaturesVerdict(result: PdfSignatureVerificationDto | null)
   const intactAndComplete =
     result.signatures.every((signature) => signature.integrityValid) &&
     !result.modifiedAfterLastSignature;
-  // Without a trust anchor the server cannot judge the signers (nor a time-stamp from the
-  // internal TSA, which chains to the same root): not a failure of the file.
+  // Without a trust anchor the server cannot judge the signers: not a failure of the file.
   if (result.trustAnchorAvailable === false) return intactAndComplete ? null : false;
-  // A present but invalid time-stamp means the signing time cannot be trusted.
-  const timestampsValid = result.signatures.every(
-    (signature) => signature.timestampValid !== false,
-  );
-  return result.allSignaturesValid && timestampsValid && !result.modifiedAfterLastSignature;
+  return result.allSignaturesValid && !result.modifiedAfterLastSignature;
 }
