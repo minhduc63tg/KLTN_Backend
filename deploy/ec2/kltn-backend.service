@@ -1,0 +1,19 @@
+[Unit]
+Description=KLTN backend (NestJS API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=/opt/kltn/backend
+# Configuration comes from /opt/kltn/backend/.env (read by the app), PKI from ./pki.
+ExecStart=/usr/bin/node dist/src/main.js
+Restart=on-failure
+RestartSec=5
+# Stop gracefully so in-flight requests and background jobs finish.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
