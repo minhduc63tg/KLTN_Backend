@@ -2,13 +2,21 @@ import 'reflect-metadata';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module.js';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter.js';
+import type { TrustProxySetting } from './config/trust-proxy.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
   const configService = app.get(ConfigService);
+  // Behind a reverse proxy the socket address is the proxy's, so per-IP limits (OTP, password
+  // reset) would be shared by every user. TRUST_PROXY tells Express which hops to skip.
+  const trustProxy = configService.get<TrustProxySetting>('TRUST_PROXY', false);
+  if (trustProxy !== false) {
+    app.set('trust proxy', trustProxy);
+  }
   const apiPrefix = configService.get<string>('API_PREFIX', 'api/v1');
   const port = configService.get<number>('PORT', 3000);
   const corsOrigins = configService

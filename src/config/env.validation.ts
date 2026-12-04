@@ -1,3 +1,5 @@
+import { parseTrustProxy } from './trust-proxy.js';
+
 const REQUIRED_URL_VARIABLES = ['DATABASE_URL'] as const;
 const REQUIRED_SECRET_VARIABLES = ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'] as const;
 const JWT_DURATION_PATTERN = /^\d+(ms|s|m|h|d|w|y)$/;
@@ -342,6 +344,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     );
   }
   const reconciliationEnabled = reconciliationEnabledValue === 'true';
+  const trustProxy = parseTrustProxy(config.TRUST_PROXY);
 
   return {
     ...config,
@@ -367,6 +370,7 @@ export function validateEnvironment(config: Record<string, unknown>): Record<str
     TSA_FALLBACK: tsaFallback,
     TSA_TIMEOUT_MS: tsaTimeoutMs,
     PKI_DIR: String(config.PKI_DIR ?? 'pki').trim() || 'pki',
+    TRUST_PROXY: trustProxy,
     BLOCKCHAIN_RECONCILIATION_ENABLED: reconciliationEnabled,
     BLOCKCHAIN_NETWORK_KEY: config.BLOCKCHAIN_NETWORK_KEY ?? 'local',
     BLOCKCHAIN_DEPLOYMENT_ID: config.BLOCKCHAIN_DEPLOYMENT_ID ?? 'contract-registry-v1',

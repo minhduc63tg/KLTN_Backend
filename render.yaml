@@ -19,6 +19,10 @@ services:
         value: production
       - key: API_PREFIX
         value: api/v1
+      # Number of Render proxies in front of the API: forwardedForEntries from
+      # GET /api/v1/health/client-ip (see .env.example). Unset keeps proxies untrusted.
+      - key: TRUST_PROXY
+        sync: false
       # Demo CA files are uploaded as Render Secret Files, mounted under /etc/secrets.
       - key: PKI_DIR
         value: /etc/secrets

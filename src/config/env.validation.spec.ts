@@ -105,6 +105,19 @@ describe('validateEnvironment', () => {
     expect(result.BLOCKCHAIN_RECONCILIATION_ENABLED).toBe(true);
     expect(result.GEMINI_MODEL).toBe('gemini-2.5-flash');
     expect(result.GEMINI_TIMEOUT_MS).toBe(120_000);
+    expect(result.TRUST_PROXY).toBe(false);
+  });
+
+  it('parses the reverse proxy setting and refuses to trust client-supplied headers', () => {
+    const config = {
+      DATABASE_URL: 'postgresql://user:password@localhost:5432/contracts',
+      ...validAuthenticationConfig,
+    };
+    expect(validateEnvironment({ ...config, TRUST_PROXY: '1' }).TRUST_PROXY).toBe(1);
+    expect(validateEnvironment({ ...config, TRUST_PROXY: 'loopback' }).TRUST_PROXY).toEqual([
+      'loopback',
+    ]);
+    expect(() => validateEnvironment({ ...config, TRUST_PROXY: 'true' })).toThrow('TRUST_PROXY');
   });
 
   it('rejects a missing database URL', () => {
