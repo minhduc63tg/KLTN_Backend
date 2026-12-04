@@ -21,7 +21,14 @@ export class FinalArtifactVerificationChecksDto {
   @ApiProperty({
     nullable: true,
     description:
-      'Uploaded file only: every PAdES signature is valid and nothing follows the last one. Null when no file was uploaded or it has no certificate-based signature.',
+      'The on-chain executor of the anchor is a published service wallet. Null when the anchor could not be read.',
+  })
+  executorTrusted!: boolean | null;
+
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Uploaded file only: every PAdES signature and its RFC 3161 time-stamp are valid and nothing follows the last signature. Null when no file was uploaded or it has no certificate-based signature.',
   })
   pdfSignaturesValid!: boolean | null;
 }

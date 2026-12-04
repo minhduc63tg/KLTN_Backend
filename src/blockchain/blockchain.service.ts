@@ -83,6 +83,8 @@ export class BlockchainService {
   private readonly expectedChainId: bigint | null;
   private readonly requiredConfirmations: number;
   private readonly logBlockRange: number;
+  /** Lower-cased executor addresses whose anchors verification accepts. */
+  private readonly trustedExecutors: Set<string>;
   private chainInstanceId: string | null = null;
   private observedChainId: bigint | null = null;
 
@@ -90,6 +92,13 @@ export class BlockchainService {
     const rpcUrl = configService.get<string>('BLOCKCHAIN_RPC_URL')?.trim();
     const privateKey = configService.get<string>('BLOCKCHAIN_PRIVATE_KEY')?.trim();
     const contractAddress = configService.get<string>('CONTRACT_ADDRESS')?.trim();
+    // Published service wallets (e.g. a rotated-out wallet that signed older anchors).
+    this.trustedExecutors = new Set(
+      (configService.get<string>('BLOCKCHAIN_TRUSTED_EXECUTORS') ?? '')
+        .split(',')
+        .map((address) => address.trim().toLowerCase())
+        .filter((address) => address !== ''),
+    );
 
     this.networkKey = configService.get<string>('BLOCKCHAIN_NETWORK_KEY') ?? 'local';
     this.deploymentId =
@@ -113,6 +122,7 @@ export class BlockchainService {
     request.timeout = 15_000;
     this.provider = new ethers.JsonRpcProvider(request);
     this.wallet = new ethers.Wallet(privateKey, this.provider);
+    this.trustedExecutors.add(this.wallet.address.toLowerCase());
     if (this.expectedChainId !== null && this.expectedChainId !== 31337n) {
       for (let index = 0; index < 20; index++) {
         const developmentWallet = ethers.HDNodeWallet.fromPhrase(
@@ -131,6 +141,19 @@ export class BlockchainService {
 
   isConfigured(): boolean {
     return Boolean(this.provider && this.wallet && this.contract && this.contractAddress);
+  }
+
+  /**
+   * Whether an on-chain executor is one of the published service wallets. The registry lets any
+   * address call anchorBatch, so verification must not accept a root anchored by another wallet
+   * even when a (possibly tampered) database record points to that transaction.
+   */
+  isTrustedExecutor(address: string): boolean {
+    return this.trustedExecutors.has(address.toLowerCase());
+  }
+
+  getTrustedExecutorAddresses(): string[] {
+    return [...this.trustedExecutors];
   }
 
   getConfiguredIdentity() {

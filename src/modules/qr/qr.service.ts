@@ -316,6 +316,7 @@ export class QrService {
         merkleProofValid: result.checks.merkleProofValid,
         transactionConfirmed: result.checks.transactionConfirmed,
         onChainRootMatches: result.checks.onChainRootMatches,
+        executorTrusted: result.checks.executorTrusted,
         pdfSignaturesValid,
       },
       pdfSignatures,

@@ -21,7 +21,14 @@ export class PublicVerificationChecksDto {
   @ApiProperty({
     nullable: true,
     description:
-      'Uploaded final PDF only: every PAdES signature is valid and nothing follows the last one.',
+      'The on-chain executor of the anchor is a published service wallet. Null when the anchor could not be read.',
+  })
+  executorTrusted!: boolean | null;
+
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Uploaded final PDF only: every PAdES signature and its RFC 3161 time-stamp are valid and nothing follows the last signature.',
   })
   pdfSignaturesValid!: boolean | null;
 }
